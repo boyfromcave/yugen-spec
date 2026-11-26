@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [upgrade/yugen]
+  pull_request:
+    branches: [upgrade/yugen]
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Also run the full model checks (models/models/run.py, several minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkers:
+    name: Python checkers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Standard-library checkers
+        run: |
+          python3 -I spec/check_vectors.py
+          python3 -I spec/check_statement.py
+          python3 -I spec/check_bundle.py
+      - name: ML-KEM and ChaCha20-Poly1305 cross-check
+        run: |
+          python3 -m venv /tmp/kv
+          /tmp/kv/bin/pip install -q kyber-py==1.2.0 cryptography==50.0.2
+          /tmp/kv/bin/python -I spec/check_kem_aead.py
+      - name: Model vectors (both checkers' Python side)
+        run: cd models/models && python3 run.py vectors
+
+  models-full:
+    name: Full model checks (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.models
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: cd models/models && python3 run.py
+
+  # yugen-ref depends on the public yugen-falcon by git rev (Cargo.toml).
+  cargo:
+    name: cargo test (yugen-ref)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: yugen-ref
+      - name: cargo test
+        working-directory: yugen-ref
+        run: cargo test --release --locked

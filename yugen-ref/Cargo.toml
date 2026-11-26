@@ -1,0 +1,30 @@
+[package]
+name = "yugen-ref"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Proof-free reference implementation of the Yugen protocol specification, version 0.4"
+license = "MIT"
+
+[dependencies]
+sha3 = "0.10"
+chacha20poly1305 = "0.10"
+ml-kem = { version = "0.2", features = ["deterministic"] }
+yugen-falcon = { git = "https://github.com/boyfromcave/yugen-falcon.git", rev = "874438b9f6c119ae917b1121fe32da45e09b99a4", default-features = false }
+bech32 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+
+[features]
+default = ["sign"]
+# Falcon key generation and signing through yugen-falcon: needed by the wallet
+# signer, the vector generator and the tests. Without it the crate verifies only.
+sign = ["yugen-falcon/sign"]
+
+[[bin]]
+name = "yugen-vectors"
+required-features = ["sign"]
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
