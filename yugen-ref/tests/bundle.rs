@@ -44,7 +44,7 @@ fn op(i: u8) -> Outpoint {
 
 fn arb_transfer() -> impl Strategy<Value = TView> {
     (0u8..10, 1u8..10, 0u8..4, 0u8..3, 1u64..40, prop::collection::vec(0u8..6, 1..3), 0u64..3, any::<bool>()).prop_map(|(a, d, class, kind, amt, ins, change, sig)| {
-        let mut t = TView { nf: [nf(a), nf((a + d) % 10)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![] };
+        let mut t = TView { nf: [nf(a), nf((a + d) % 10)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] };
         match kind {
             1 => {
                 t.vb_out = amt * G;
@@ -71,7 +71,7 @@ fn arb_pool() -> impl Strategy<Value = Pool> {
         for (i, state) in utx.into_iter().enumerate() {
             // 0: absent, 1: spendable, 2: not yet spendable.
             if state > 0 {
-                p.utxos.insert(op(i as u8), Utxo { value: (i as u64 + 1) * 10 * G, spendable_from: if state == 1 { 0 } else { 9_999 } });
+                p.utxos.insert(op(i as u8), Utxo::plain((i as u64 + 1) * 10 * G, if state == 1 { 0 } else { 9_999 }));
             }
         }
         p
@@ -439,7 +439,7 @@ mod blocks {
         fn block_rules(b0 in 0u64..=CAP, blocks in prop::collection::vec(arb_block(), 1..8)) {
             let mut start = Chain { pool: Pool { balance: b0, commitments: 10, ..Pool::default() } };
             // One coin per possible deposit, funded outside the pool.
-            for i in 0..32u32 { start.pool.utxos.insert(Outpoint { txid: b32("p-coin", i), index: 0 }, Utxo { value: CAP, spendable_from: 0 }); }
+            for i in 0..32u32 { start.pool.utxos.insert(Outpoint { txid: b32("p-coin", i), index: 0 }, Utxo::plain(CAP, 0)); }
             let mut c = start.clone();
             let mut h = 5_000u32;
             let (mut fees, mut n, mut coin) = (0u64, 0u32, 0u32);
@@ -453,11 +453,11 @@ mod blocks {
                 for op in &ops {
                     n += 1;
                     let nf = [b32("p-nf", 2 * n), b32("p-nf", 2 * n + 1)];
-                    let dep = |a: u64, coin: &mut u32| { *coin += 1; TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: a, vb_out: 0, vin: vec![InView { prevout: Outpoint { txid: b32("p-coin", (*coin - 1) % 32), index: 0 }, sig_ok: true }], vout: vec![CAP - a] } };
+                    let dep = |a: u64, coin: &mut u32| { *coin += 1; TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: a, vb_out: 0, vin: vec![InView { prevout: Outpoint { txid: b32("p-coin", (*coin - 1) % 32), index: 0 }, sig_ok: true }], vout: vec![CAP - a], vout_scripts: vec![] } };
                     items.push(match op {
-                        Op::Withdraw(a) => { if ops.len() == 1 { lone = Some(*a); } Item::Leaf { txid: b32("p-leaf", n), transfer: TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: *a, vin: vec![], vout: vec![*a] } } }
+                        Op::Withdraw(a) => { if ops.len() == 1 { lone = Some(*a); } Item::Leaf { txid: b32("p-leaf", n), transfer: TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: *a, vin: vec![], vout: vec![*a], vout_scripts: vec![] } } }
                         Op::Deposit(a) => Item::Leaf { txid: b32("p-leaf", n), transfer: dep(*a, &mut coin) },
-                        Op::BundledDeposit(a) => Item::Bundle(BView { txid: b32("p-bundle", n), tree: Node::sub(2, vec![]), transfers: vec![TView { nf: [b32("p-nf-x", 2 * n), b32("p-nf-x", 2 * n + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![] }, dep(*a, &mut coin)] }),
+                        Op::BundledDeposit(a) => Item::Bundle(BView { txid: b32("p-bundle", n), tree: Node::sub(2, vec![]), transfers: vec![TView { nf: [b32("p-nf-x", 2 * n), b32("p-nf-x", 2 * n + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] }, dep(*a, &mut coin)] }),
                     });
                 }
                 let before = c.clone();
@@ -952,6 +952,48 @@ fn b1b_bundle_mined_once() {
     let chain: BTreeMap<u32, Vec<B32>> = [(0, vec![t(1)])].into_iter().collect();
     assert_eq!(bundle_once(40, &[(t(0), false), (t(1), true)], &chain), Err(1));
     assert_eq!(bundle_once(0, &[(t(0), false), (t(1), true)], &chain), Ok(()));
+}
+
+/// SPEC-235 (§15.6 S2 as ycashd decides it): a provably unspendable output is
+/// never created, a record output included, so a deposit naming it is skipped; a
+/// coinbase coin and a coin of the same block are skipped in a bundle (a leaf spends
+/// both); a coin of another script kind fails an applied deposit, never a skipped one.
+#[test]
+fn s2_unspendable_coinbase_same_block_and_coin_kind() {
+    assert!(script_unspendable(&[0x6a]) && script_unspendable(&[0x6a, 0x01, 0x00]) && script_unspendable(&vec![0x51; MAX_SCRIPT_SIZE + 1]));
+    assert!(!script_unspendable(&[]) && !script_unspendable(&vec![0x51; MAX_SCRIPT_SIZE]) && !script_unspendable(&[0x51, 0x6a]));
+    let g = 1_000_000_000u64;
+    let env = Env { h: 5_000, cap: 1_000 * g };
+    let nfv = |n: u32| b32("s2t-nf", n);
+    let t0 = |a: u32| TView { nf: [nfv(a), nfv(a + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] };
+    let o = |n: u32| Outpoint { txid: b32("s2t-coin", n), index: 0 };
+    let dep = |a: u32, c: u32, v: u64| TView { vb_in: v, vin: vec![InView { prevout: o(c), sig_ok: true }], ..t0(a) };
+    // A withdrawal whose outputs are OP_RETURN, 10,001 bytes, 10,000 bytes and P2PKH: two are created.
+    let p2pkh = [&[0x76u8, 0xa9, 0x14][..], &[7u8; 20][..], &[0x88, 0xac]].concat();
+    let mut pool = Pool { balance: 100 * g, ..Pool::default() };
+    let w = TView { vb_out: 4 * g, vout: vec![g; 4], vout_scripts: vec![vec![0x6a], vec![0x51; MAX_SCRIPT_SIZE + 1], vec![0x51; MAX_SCRIPT_SIZE], p2pkh], ..t0(10) };
+    let txid = b32("s2t-w", 0);
+    let c = connect_bundle(&mut pool, &Env { h: 4_999, ..env }, &BView { txid, tree: Node::sub(1, vec![]), transfers: vec![w] }).unwrap();
+    assert_eq!(c.undo.created.iter().map(|x| x.index).collect::<Vec<_>>(), vec![2, 3]);
+    assert!(!pool.utxos[&Outpoint { txid, index: 2 }].deposit_ok && pool.utxos[&Outpoint { txid, index: 3 }].deposit_ok);
+    let at = |i: u32| TView { vb_in: g, vin: vec![InView { prevout: Outpoint { txid, index: i }, sig_ok: true }], ..t0(20 + 2 * i) };
+    let run = |pool: &Pool, ts: Vec<TView>| connect_bundle(&mut pool.clone(), &env, &BView { txid: b32("s2t-b", 0), tree: Node::sub(ts.len() as u8, vec![]), transfers: ts }).map(|c| c.verdicts);
+    assert_eq!(run(&pool, vec![at(0), at(1), at(3)]), Ok(vec![Verdict::SkipInput, Verdict::SkipInput, Verdict::Applied]));
+    assert_eq!(run(&pool, vec![at(3), at(2)]), Err(Invalid::DepositCoin(1)));
+    // Coinbase (mature, immature), the same block, P2SH.
+    let mut p = Pool { balance: 100 * g, ..Pool::default() };
+    p.utxos.insert(o(1), Utxo { coinbase: true, ..Utxo::plain(g, 0) });
+    p.utxos.insert(o(2), Utxo { coinbase: true, ..Utxo::plain(g, 5_001) });
+    p.utxos.insert(o(3), Utxo { height: Some(5_000), ..Utxo::plain(g, 5_000) });
+    p.utxos.insert(o(4), Utxo { deposit_ok: false, ..Utxo::plain(g, 0) });
+    p.utxos.insert(o(5), Utxo { deposit_ok: false, ..Utxo::plain(2_000 * g, 0) });
+    assert_eq!(run(&p, vec![dep(0, 1, g), dep(2, 2, g), dep(4, 3, g), t0(6)]), Ok(vec![Verdict::SkipInput, Verdict::SkipInput, Verdict::SkipInput, Verdict::Applied]));
+    assert_eq!(run(&p, vec![t0(6), dep(0, 4, g)]), Err(Invalid::DepositCoin(1)));
+    assert_eq!(run(&p, vec![dep(0, 5, 2_000 * g), t0(6)]), Ok(vec![Verdict::SkipCap, Verdict::Applied]));
+    // A leaf spends a mature coinbase coin and a coin of the same block like any transaction.
+    for c in [1, 3] {
+        assert!(connect_leaf(&mut p.clone(), &env, b32("s2t-leaf", c), &TView { fee: BASE_FEE + LEAF_PROOF_FEE, ..dep(30, c, g) }).is_ok());
+    }
 }
 
 /// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"; CVE-2012-2459):

@@ -929,11 +929,36 @@ pub fn recursion_canary_statement(branch_id: u32, network: u8, system: u8, vout:
 
 /// A transparent output as the model keeps it. `spendable_from` is the first
 /// height at which it may be spent (coinbase maturity; since 0.6.0 no Yugen
-/// rule locks an output).
+/// rule locks an output). Since SPEC-235 (§15.6 S2, a statement of ycashd's
+/// behaviour): `height` is the height of the block that created it when the
+/// model created it (`None`: a coin of an earlier block given with the pool),
+/// `coinbase` marks a coinbase coin, and `deposit_ok` whether its script is
+/// P2PKH or `TX_PQPKH` (§15.5, `deposit_script_ok`). A provably unspendable
+/// output (`script_unspendable`) is never a `Utxo`: it is dropped when it is
+/// created, a bundle's record outputs included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Utxo {
     pub value: u64,
     pub spendable_from: u32,
+    pub height: Option<u32>,
+    pub coinbase: bool,
+    pub deposit_ok: bool,
+}
+
+impl Utxo {
+    /// A P2PKH or `TX_PQPKH` coin of an earlier block, not a coinbase coin.
+    pub fn plain(value: u64, spendable_from: u32) -> Utxo {
+        Utxo { value, spendable_from, height: None, coinbase: false, deposit_ok: true }
+    }
+}
+
+/// §15.6 S2 since SPEC-235 (ycashd: `CScript::IsUnspendable`, `src/script/script.h`):
+/// a script is provably unspendable when its first byte is `OP_RETURN` (`0x6a`)
+/// or it is longer than `MAX_SCRIPT_SIZE` (10,000 bytes). Such an output never
+/// enters the coins view (`CCoins::ClearUnspendable`).
+pub const MAX_SCRIPT_SIZE: usize = 10_000;
+pub fn script_unspendable(s: &[u8]) -> bool {
+    s.first() == Some(&0x6a) || s.len() > MAX_SCRIPT_SIZE
 }
 
 /// The pool. Since 0.6.0 (SPEC-226, SPEC-231) it holds no outflow totals, no
@@ -958,9 +983,9 @@ impl Pool {
 
 /// One input of a deposit as rule B6 sees it. `sig_ok` is the result of
 /// script verification with the deposit digest (§15.5), which is outside this
-/// model; since 0.5.4 it is false also for a coin whose script fails
-/// `deposit_script_ok` and for a script signature that fails the added
-/// verification flags of §15.5.
+/// model; since 0.5.4 it is false also for a script signature that fails the
+/// added verification flags of §15.5. (Since SPEC-235 the coin's script kind is
+/// the coin's own `Utxo::deposit_ok`.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InView {
     pub prevout: Outpoint,
@@ -978,6 +1003,11 @@ pub struct TView {
     pub vin: Vec<InView>,
     /// Values of the transfer's transparent outputs.
     pub vout: Vec<u64>,
+    /// Since SPEC-235: the scripts of the outputs, one per value, or empty when
+    /// the model does not need them (every output then an ordinary P2PKH output).
+    /// An output whose script is provably unspendable is not created; its index
+    /// is still counted.
+    pub vout_scripts: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1001,7 +1031,9 @@ pub enum Verdict {
     Applied,
     /// S1: a nullifier is already in the nullifier set.
     SkipNullifier,
-    /// S2: a transparent input is missing, spent or not yet spendable.
+    /// S2: a transparent input is missing, spent, provably unspendable (never
+    /// created) or not yet spendable; in a bundle also a coinbase coin, mature or
+    /// not, and a coin created in the same block (SPEC-216, SPEC-235).
     SkipInput,
     /// S3: the deposit would take the pool balance above `cap(h)`.
     SkipCap,
@@ -1013,6 +1045,9 @@ pub enum Invalid {
     /// leaf) let through: a withdrawal whose outputs do not sum to its value
     /// balance or that has an input, a deposit without an input.
     Malformed,
+    /// A coin of deposit `i` in a bundle has a script other than P2PKH or
+    /// `TX_PQPKH` (§15.5; ycashd `bad-yugen-bundle-deposit-coin`; SPEC-235).
+    DepositCoin(usize),
     /// A signature of transfer `i` does not verify.
     Signature(usize),
     /// Inputs of deposit `i` do not equal `vb_in` plus its outputs (B6; a leaf:
@@ -1110,6 +1145,11 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool, debit: &
         if skip.is_none() && coins.iter().any(|c| !matches!(c, Some(u) if u.spendable_from <= env.h)) {
             skip = Some(Verdict::SkipInput);
         }
+        // S2 in a bundle only (SPEC-216, SPEC-235): a coinbase coin, mature or not, and a
+        // coin created in this block; a leaf spends either like any transaction.
+        if skip.is_none() && !leaf && coins.iter().flatten().any(|u| u.coinbase || u.height.is_some_and(|x| x >= env.h)) {
+            skip = Some(Verdict::SkipInput);
+        }
         // S3 for a bundled deposit, before anything that needs the inputs' coins
         // and before the turnstile (§15.6); a leaf's cap is checked below.
         let d = transfer_debit(t.vb_in, t.vb_out, t.fee);
@@ -1127,6 +1167,9 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool, debit: &
         }
         // The checks that need the inputs' coins (a deposit).
         if t.vb_in > 0 {
+            if !leaf && coins.iter().any(|c| !c.unwrap().deposit_ok) {
+                return Err(Invalid::DepositCoin(i));
+            }
             if t.vin.iter().any(|x| !x.sig_ok) {
                 return Err(Invalid::Signature(i));
             }
@@ -1158,9 +1201,15 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool, debit: &
         }
         // Since 0.6.0 every output is an ordinary output, spendable from the
         // next transaction: a withdrawal is not classified, delayed or queued.
+        // Since SPEC-235 a provably unspendable output is not created (its index is counted).
         for (j, &v) in t.vout.iter().enumerate() {
+            let script = t.vout_scripts.get(j);
+            if script.is_some_and(|x| script_unspendable(x)) {
+                continue;
+            }
             let o = Outpoint { txid: b.txid, index: first_out + j as u32 };
-            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h });
+            let deposit_ok = script.map_or(true, |x| deposit_script_ok(x));
+            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h, height: Some(env.h), coinbase: false, deposit_ok });
             undo.created.push(o);
         }
         undo.applied.push(i);

@@ -529,7 +529,7 @@ fn op(tag: u32, index: u32) -> Outpoint {
 }
 
 fn tv(a: u32, b: u32, class: u8) -> TView {
-    TView { nf: [b32("rule-nf", a), b32("rule-nf", b)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![] }
+    TView { nf: [b32("rule-nf", a), b32("rule-nf", b)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] }
 }
 fn wd(a: u32, b: u32, outs: &[u64]) -> TView {
     TView { vb_out: outs.iter().sum(), vout: outs.to_vec(), ..tv(a, b, 0) }
@@ -540,14 +540,37 @@ fn dep(a: u32, b: u32, vb_in: u64, ins: &[(u32, u32, bool)], change: &[u64]) -> 
 
 fn pool_json(p: &Pool) -> Value {
     json!({"nullifiers": p.nullifiers.iter().map(|x| hx(x)).collect::<Vec<_>>(), "commitments": p.commitments.to_string(), "balance": p.balance.to_string(),
-        "utxos": p.utxos.iter().map(|(o, u)| json!({"txid": hx(&o.txid), "index": o.index, "value": u.value.to_string(), "spendable_from": u.spendable_from})).collect::<Vec<_>>()})
+        "utxos": p.utxos.iter().map(|(o, u)| utxo_json(o, u)).collect::<Vec<_>>()})
+}
+
+/// A coin; since SPEC-235 `height` (a coin the model created), `coinbase` (when
+/// true) and `deposit_ok` (when false) are written only when they say something.
+fn utxo_json(o: &Outpoint, u: &Utxo) -> Value {
+    let mut v = json!({"txid": hx(&o.txid), "index": o.index, "value": u.value.to_string(), "spendable_from": u.spendable_from});
+    if let Some(x) = u.height {
+        v["height"] = json!(x);
+    }
+    if u.coinbase {
+        v["coinbase"] = json!(true);
+    }
+    if !u.deposit_ok {
+        v["deposit_ok"] = json!(false);
+    }
+    v
 }
 
 fn view_json(b: &BView) -> Value {
-    json!({"txid": hx(&b.txid), "tree": tree_json(&b.tree),
+    let mut v = json!({"txid": hx(&b.txid), "tree": tree_json(&b.tree),
         "transfers": b.transfers.iter().map(|t| json!({"nf_1": hx(&t.nf[0]), "nf_2": hx(&t.nf[1]), "fee": t.fee.to_string(), "class_fee": t.class_fee.to_string(), "vb_in": t.vb_in.to_string(), "vb_out": t.vb_out.to_string(),
             "vin": t.vin.iter().map(|x| json!({"txid": hx(&x.prevout.txid), "index": x.prevout.index, "sig_ok": x.sig_ok})).collect::<Vec<_>>(),
-            "vout": t.vout.iter().map(|v| v.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+            "vout": t.vout.iter().map(|v| v.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>()});
+    // Since SPEC-235: a transfer's `vout_scripts`, written only when the model has them.
+    for (i, t) in b.transfers.iter().enumerate() {
+        if !t.vout_scripts.is_empty() {
+            v["transfers"][i]["vout_scripts"] = json!(t.vout_scripts.iter().map(|x| hx(x)).collect::<Vec<_>>());
+        }
+    }
+    v
 }
 
 /// Every record of a bundle in preorder (§13.3.3 since 0.5.0).
@@ -564,7 +587,7 @@ pub fn rule_pool() -> Pool {
     p.nullifiers.insert(b32("rule-nf", 100));
     p.nullifiers.insert(b32("rule-nf", 101));
     for (t, i, v, from) in [(1u32, 0u32, 3_000_000_000u64, 0u32), (1, 1, 2_000_000_000, 0), (2, 0, 5_000_000_000, 5_001), (3, 0, 700_000_000_000, 0)] {
-        p.utxos.insert(op(t, i), Utxo { value: v, spendable_from: from });
+        p.utxos.insert(op(t, i), Utxo::plain(v, from));
     }
     p
 }
@@ -667,6 +690,57 @@ fn leaf_cases() -> Vec<(&'static str, TView)> {
     ]
 }
 
+/// SPEC-235: the cases of §15.6 S2 and B6's coin rule, each `(name, pool, bundle, made_by)`.
+fn s2_cases() -> Vec<(&'static str, Pool, BView, Option<Value>)> {
+    let g = 1_000_000_000u64;
+    let env = rule_env();
+    let p2pkh = |n: u32| [&[0x76u8, 0xa9, 0x14][..], &b32("s2-key", n)[..20], &[0x88, 0xac]].concat();
+    let op_return = vec![0x6a, 0x01, 0x00];
+    let lfee = BASE_FEE + LEAF_PROOF_FEE;
+    let made = |items: Vec<Item>| -> (Pool, Value) {
+        let mut c = Chain { pool: rule_pool() };
+        let be = benv(env.h - 1);
+        connect_block(&mut c, &be, &items).expect("the creating block is valid");
+        (c.pool, json!({"pool": pool_json(&rule_pool()), "env": {"h": be.h, "cap": be.cap.to_string()}, "items": items.iter().map(item_json).collect::<Vec<_>>()}))
+    };
+    let leaf_out = |n: u32, outs: Vec<(u64, Vec<u8>)>| Item::Leaf { txid: b32("s2-leaf", n), transfer: TView {
+        fee: lfee, vb_out: outs.iter().map(|o| o.0).sum(), vout: outs.iter().map(|o| o.0).collect(), vout_scripts: outs.into_iter().map(|o| o.1).collect(), ..tv(60 + 2 * n, 61 + 2 * n, 0) } };
+    let from = |tag: &str, n: u32, i: u32| InView { prevout: Outpoint { txid: b32(tag, n), index: i }, sig_ok: true };
+    let spend = |a: u32, vb_in: u64, ins: Vec<InView>| TView { vb_in, vin: ins, ..tv(a, a + 1, 0) };
+    let bv = |n: u32, t: Vec<TView>| BView { txid: b32("s2-bundle", n), tree: sub(t.len() as u8, 0, 0), transfers: t };
+    // A pool with the coins of the other cases: a P2SH coin, coinbase coins mature and immature,
+    // a coin of the block itself.
+    let coins = |extra: &[(u32, Utxo)]| {
+        let mut p = rule_pool();
+        for (t, u) in extra {
+            p.utxos.insert(op(*t, 0), *u);
+        }
+        p
+    };
+    let p2sh = Utxo { deposit_ok: false, ..Utxo::plain(3 * g, 0) };
+    let p2sh_big = Utxo { deposit_ok: false, ..Utxo::plain(700 * g, 0) };
+    let cb_mature = Utxo { coinbase: true, ..Utxo::plain(3 * g, 4_000) };
+    let cb_immature = Utxo { coinbase: true, ..Utxo::plain(3 * g, env.h + 1) };
+    let same_block = Utxo { height: Some(env.h), ..Utxo::plain(3 * g, env.h) };
+    let (p1, m1) = made(vec![leaf_out(1, vec![(g, op_return.clone()), (g, p2pkh(1))])]);
+    let (p2, m2) = made(vec![leaf_out(2, vec![(g, vec![0x51; MAX_SCRIPT_SIZE + 1]), (g, p2pkh(2))])]);
+    let (p3, m3) = made(vec![leaf_out(3, vec![(g, vec![0x51; MAX_SCRIPT_SIZE]), (g, p2pkh(3))])]);
+    let (p4, m4) = made(vec![Item::Bundle(BView { txid: b32("s2-made-bundle", 4), tree: sub(1, 0, 0), transfers: vec![TView {
+        vb_out: 2 * g, vout: vec![g, g], vout_scripts: vec![op_return.clone(), p2pkh(4)], ..tv(70, 71, 0) }] })]);
+    vec![
+        ("deposit-of-an-op-return-output-is-skipped", p1, bv(1, vec![spend(1, g, vec![from("s2-leaf", 1, 0)]), spend(3, g, vec![from("s2-leaf", 1, 1)])]), Some(m1)),
+        ("deposit-of-an-output-longer-than-10000-bytes-is-skipped", p2, bv(2, vec![spend(1, g, vec![from("s2-leaf", 2, 0)]), spend(3, g, vec![from("s2-leaf", 2, 1)])]), Some(m2)),
+        ("deposit-of-a-10000-byte-output-is-a-coin-of-another-kind-invalid", p3, bv(3, vec![spend(3, g, vec![from("s2-leaf", 3, 1)]), spend(1, g, vec![from("s2-leaf", 3, 0)])]), Some(m3)),
+        ("deposit-of-an-op-return-record-output-of-an-earlier-bundle-is-skipped", p4, bv(4, vec![spend(1, g, vec![from("s2-made-bundle", 4, 0)]), spend(3, g, vec![from("s2-made-bundle", 4, 1)])]), Some(m4)),
+        ("deposit-of-a-p2sh-coin-is-invalid", coins(&[(6, p2sh)]), bv(5, vec![tv(3, 4, 0), spend(1, 3 * g, vec![InView { prevout: op(6, 0), sig_ok: true }])]), None),
+        ("p2sh-deposit-skipped-by-the-cap-is-a-skip", coins(&[(7, p2sh_big)]), bv(6, vec![spend(1, 700 * g, vec![InView { prevout: op(7, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("p2sh-deposit-skipped-by-a-spent-nullifier-is-a-skip", coins(&[(6, p2sh)]), bv(7, vec![TView { vb_in: 3 * g, vin: vec![InView { prevout: op(6, 0), sig_ok: true }], ..tv(100, 2, 0) }, tv(3, 4, 0)]), None),
+        ("deposit-of-a-mature-coinbase-coin-is-skipped", coins(&[(8, cb_mature)]), bv(8, vec![spend(1, 3 * g, vec![InView { prevout: op(8, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("deposit-of-an-immature-coinbase-coin-is-skipped", coins(&[(9, cb_immature)]), bv(9, vec![spend(1, 3 * g, vec![InView { prevout: op(9, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("deposit-of-a-coin-of-the-same-block-is-skipped", coins(&[(10, same_block)]), bv(10, vec![spend(1, 3 * g, vec![InView { prevout: op(10, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+    ]
+}
+
 pub fn v_bundle_rules() -> Value {
     let mut out = Vec::new();
     let env = rule_env();
@@ -704,7 +778,7 @@ pub fn v_bundle_rules() -> Value {
         // Since 0.5.4 (§15.1): an output of value 0 is an output; it is created and has its index.
         ("zero-value-output-is-created", base(), b(24, &[(2, 0)], vec![wd(1, 2, &[g, 0]), wd(3, 4, &[g])])),
     ];
-    for (name, pool, view) in cases {
+    let connect_vector = |name: &str, pool: Pool, view: BView, made_by: Option<Value>| -> Value {
         let mut p = pool.clone();
         let r = connect_bundle(&mut p, &env, &view);
         let result = match &r {
@@ -725,8 +799,15 @@ pub fn v_bundle_rules() -> Value {
                 json!({"invalid": format!("{e:?}")})
             }
         };
-        out.push(json!({"kind": "connect", "name": name, "env": {"h": env.h, "cap": env.cap.to_string()},
-            "pool": pool_json(&pool), "bundle": view_json(&view), "result": result}));
+        let mut v = json!({"kind": "connect", "name": name, "env": {"h": env.h, "cap": env.cap.to_string()},
+            "pool": pool_json(&pool), "bundle": view_json(&view), "result": result});
+        if let Some(m) = made_by {
+            v["made_by"] = m;
+        }
+        v
+    };
+    for (name, pool, view) in cases {
+        out.push(connect_vector(name, pool, view, None));
     }
     // Leaf transfers (0.6.0: §7.9 rules 1b and 1c, SPEC-219, SPEC-220).
     for (name, t) in leaf_cases() {
@@ -849,9 +930,18 @@ pub fn v_bundle_rules() -> Value {
             "leaf_reserve_0_3_4": LeafLimits::v0_3_4().reserve,
             "result_0_3_4": match check_block_weight_with(0, &txs, LeafLimits::v0_3_4()) { Ok(()) => "ok".to_string(), Err(e) => format!("{e:?}") }}));
     }
+    // SPEC-235 (§15.6 S2 as ycashd decides it): a provably unspendable output is never a
+    // coin (OP_RETURN first, or longer than 10,000 bytes), a bundle's record outputs
+    // included; a coinbase coin, mature or not, and a coin of the same block are skipped;
+    // a spendable coin of another script kind (P2SH) makes the bundle invalid, unless the
+    // deposit is skipped before B6 (S1, S2, S3). `made_by`: the block at h - 1 that created
+    // the coins, connected to the rule pool; the vector's pool is the pool it left.
+    for (name, pool, view, made_by) in s2_cases() {
+        out.push(connect_vector(name, pool, view, made_by));
+    }
     bundle_once_vectors(&mut out);
     block_shape_vectors(&mut out);
-    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234); block shapes, the Merkle-mutation guard before B1b", "15.6, 16", out)
+    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234); block shapes, the Merkle-mutation guard before B1b; S2 and the coin rule coin by coin (SPEC-235)", "15.6, 16", out)
 }
 
 /// Rule B1b (§15.6, since 0.6.0, SPEC-234): the block's transactions in order

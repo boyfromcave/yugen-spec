@@ -108,6 +108,7 @@ def template_ok(s):                              # 15.2 since 0.5.0 (SPEC-203): 
     return (len(s) == 0 or (len(s) == 23 and s[:2] == b"\xa9\x14" and s[22] == 0x87)
             or (len(s) == 25 and s[:3] == b"\x76\xa9\x14" and s[23:] == b"\x88\xac")
             or (len(s) == 35 and s[0] == 0x20 and s[33] in (0x51, 0x52) and s[34] == 0xc2))
+def deposit_ok(s): return len(s) in (25, 35) and template_ok(s)   # 15.5 since 0.5.4: the coin of a deposit in a bundle
 RECORD_RUN_MAX = 5460                            # 0.5.1 (SPEC-211): the records of one full tree, 1,365 nodes of 4
 def dec_payees(r):                               # 15.2 since 0.5.1 (SPEC-213): LE16(count), then script_len || script, each a template, none twice
     n = int.from_bytes(r.take(2), "little")
@@ -417,8 +418,19 @@ MAX_MONEY = 2_100_000_000_000_000
 # movement): no pool state refuses a bundle (B0), no withdrawal is above a window cap or classified,
 # every output is spendable at once; S3 before the checks that need the inputs' coins and before the
 # turnstile; the turnstile with rule DR (D the block's running debit); the cap for a leaf deposit.
+# Since SPEC-235 (S2 as ycashd decides it): a coin is (value, spendable_from, height or None,
+# coinbase, deposit_ok); a provably unspendable output (OP_RETURN first, or more than 10,000 bytes)
+# is never created, a record output included; in a bundle a coinbase coin and a coin of the block
+# itself are skipped; a coin that is not P2PKH or TX_PQPKH fails an applied deposit (DepositCoin).
+def unspendable(script): return script[:1] == b"\x6a" or len(script) > 10_000
+def utxo_out(k, v):
+    d = dict(txid=k[0], index=k[1], value=str(v[0]), spendable_from=v[1])
+    if v[2] is not None: d["height"] = v[2]
+    if v[3]: d["coinbase"] = True
+    if not v[4]: d["deposit_ok"] = False
+    return d
 def connect(pool, env, b, leaf=False, D=0):
-    nfs = set(pool["nullifiers"]); utx = {(u["txid"], u["index"]): (int(u["value"]), u["spendable_from"]) for u in pool["utxos"]}
+    nfs = set(pool["nullifiers"]); utx = {(u["txid"], u["index"]): (int(u["value"]), u["spendable_from"], u.get("height"), u.get("coinbase", False), u.get("deposit_ok", True)) for u in pool["utxos"]}
     B = int(pool["balance"]); h, cap = env["h"], int(env["cap"])
     verd, fees, undo = [], [], dict(applied=[], nullifiers=[], spent=[], created=[]); oi = 0; ncm = 0; skipped = 0
     if not b["transfers"]: return "Malformed"
@@ -431,25 +443,30 @@ def connect(pool, env, b, leaf=False, D=0):
         if t["nf_1"] in nfs or t["nf_2"] in nfs: skip = "SkipNullifier"         # S1
         coins = [utx.get((x["txid"], x["index"])) for x in t["vin"]]
         if skip is None and any(c is None or c[1] > h for c in coins): skip = "SkipInput"   # S2
+        if skip is None and not leaf and any(c[3] or (c[2] is not None and c[2] >= h) for c in coins): skip = "SkipInput"   # S2, a bundle: coinbase, same block
         d = vout_ - vin_ + fee; after = B - d
         if skip is None and vin_ > 0 and not leaf and after > cap: skip = "SkipCap"         # S3
         if skip:
             if leaf: return f"Leaf({skip})"
             verd.append(skip); fees.append(None); skipped += fee; continue
         if vin_ > 0:
+            if not leaf and not all(c[4] for c in coins): return f"DepositCoin({i})"   # B6, the coin's script (15.5)
             if not all(x["sig_ok"] for x in t["vin"]): return f"Signature({i})"
             if sum(c[0] for c in coins) != vin_ + sum(outs): return f"DepositBalance({i})"   # B6; a leaf: rule 1c (SPEC-220)
         if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY): return f"Turnstile({i})"
         if vin_ > 0 and leaf and after > cap: return "Leaf(SkipCap)"            # 13.3.6: bad-yugen-value-cap
         nfs |= {t["nf_1"], t["nf_2"]}; undo["nullifiers"] += [t["nf_1"], t["nf_2"]]; ncm += 2; B = after; D += d
         for x in t["vin"]: del utx[(x["txid"], x["index"])]; undo["spent"].append([x["txid"], x["index"]])
-        for j, val in enumerate(outs): utx[(b["txid"], first + j)] = (val, h); undo["created"].append([b["txid"], first + j])
+        scripts = [hx(x) for x in t.get("vout_scripts", [])]
+        for j, val in enumerate(outs):
+            if scripts and unspendable(scripts[j]): continue
+            utx[(b["txid"], first + j)] = (val, h, h, False, deposit_ok(scripts[j]) if scripts else True); undo["created"].append([b["txid"], first + j])
         undo["applied"].append(i); fees.append((fee, int(t["class_fee"]))); verd.append("Applied")
     if not undo["applied"]: return "NoneApplied"
     tot, pot, U, recs = bundle_pay(tree_from_json(b["tree"]), fees)
     owed = sum(r["pay"] for r in recs if r["script"])
     after = dict(nullifiers=sorted(nfs), commitments=str(int(pool["commitments"]) + ncm), balance=str(B),
-                 utxos=[dict(txid=k[0], index=k[1], value=str(v[0]), spendable_from=v[1]) for k, v in sorted(utx.items())])
+                 utxos=[utxo_out(k, v) for k, v in sorted(utx.items())])
     undo["commitments"] = str(ncm)
     return dict(verdicts=verd, fees=str(tot), skipped_fees=str(skipped), pot=str(pot), u_total=str(U), owed=str(owed), miner=str(tot - owed), undo=undo, pool_after=after, D=D,
                 records=[dict(script=r["script"].hex(), slot=r["slot"], l=r["l"], f=str(r["f"]), w=r["w"], u=str(r["u"]), pay=str(r["pay"])) for r in recs])
@@ -485,10 +502,13 @@ def block_connect(st, env, items):
         st = r["pool_after"]; D = r["D"]; fees += int(r["fees"]); skipped += int(r["skipped_fees"])
     return st, D, fees, skipped
 
-nc = nonce = nshape = 0
+nc = nonce = nshape = nmade = 0
 shapes = set()
 for v in load("bundle_rules.json"):
     if v["kind"] == "connect":
+        if "made_by" in v:                       # SPEC-235: the block that created the coins, then the pool it left
+            m = block_connect(v["made_by"]["pool"], v["made_by"]["env"], v["made_by"]["items"])
+            eq(m[0] if not isinstance(m, str) else m, v["pool"], "connect made_by " + v["name"]); nmade += 1
         got = connect(v["pool"], v["env"], v["bundle"])
         if isinstance(got, str): eq({"invalid": got}, v["result"], "connect " + v["name"])
         else:
@@ -810,4 +830,4 @@ for v in load("host_index.json"):
         x = int.from_bytes(H(0x65, hx(v["ek"]) + le(v["epoch"], 4))[:4], "big")
         eq([x >> 16, x >> 24], [v["mailbox_bucket"], v["pkg_bucket"]], "mailbox bucket and its 8-bit prefix")
     else: eq(k, "a host-index kind this checker knows", "host-index kind")
-print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nonce} bundle-once vectors, {nshape} block-shape vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
+print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences ({nmade} with the block that made their coins), {nonce} bundle-once vectors, {nshape} block-shape vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
