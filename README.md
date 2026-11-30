@@ -4,10 +4,10 @@ Part of Yugen, the post-quantum shielded pool for Ycash. Step 0.1 of the Yugen p
 
 | Path | Contents |
 |---|---|
-| `spec/yugen-protocol.md` | the normative protocol specification, version 0.5.1 (pay per proof; 0.5.0 was bundle mining) |
+| `spec/yugen-protocol.md` | the normative protocol specification, version 0.6.0 (free movement out of the pool and a flat pool cap on a schedule; 0.5.1 was pay per proof, 0.5.0 bundle mining) |
 | `spec/CHANGELOG.md` | what changed per specification version, marked statement-affecting or node/wallet only |
 | `spec/request-lemmas.md` | payment-request lemmas L1 to L6 checked against the specification (not machine-checked) |
-| `spec/decisions.md` | decisions SPEC-1 to SPEC-213, each with its reason |
+| `spec/decisions.md` | decisions SPEC-1 to SPEC-235, each with its reason |
 | `spec/statement-theorem.md` | what C0 to C11 must imply (value conservation, nullifier uniqueness, spend authorization, no note without a commitment), pen-and-paper proofs, not machine-checked, and the Lean plan |
 | `spec/check_vectors.py` | recomputes the hash-only vectors and the §13.3 safety arithmetic from the specification's formulas, Python standard library only |
 | `spec/check_statement.py` | evaluates the wallet statement (C0 to C11, Falcon included) on every stored statement vector, the public-input prechecks on `prechecks.json`, and recomputes the Falcon coverage set, written from the specification text alone |
@@ -69,6 +69,26 @@ Independent checks, besides the Rust tests: `spec/check_vectors.py` and `spec/ch
 the repository), and `tests/acvp_ml_kem.rs` (NIST ACVP-Server ML-KEM-1024 vectors, provenance in
 `tests/data/acvp-ml-kem-768.json`).
 
+## Specification 0.6.0
+
+Version 0.6.0 withdraws every limit, wait and lock on value leaving the pool, replaces the value-cap
+ratchet by a pool cap schedule (1,000,000 YEC at activation), and withdraws canaries, the pause,
+frozen mode and settlement from the release (`spec/CHANGELOG.md`). `yugen-protocol.md` §13.3.10
+states what the rules guarantee and what they do not: a break of the proofs or the binding hashes
+can drain the whole pool at once, and the only response is a release.
+
+State of the checks at 0.6.0 (2026-11-30): the vectors were regenerated and compared, and the whole
+test suite run, on `aarch64-apple-darwin` only (26 files, 88 tests); the three-target run of the
+Platforms table has not been repeated. `check_vectors.py`, `check_statement.py`, `check_bundle.py`,
+the model vectors (`models/models/run.py vectors`) and `tools/checker_reverts.py` (152 reverts) pass;
+`check_kem_aead.py` was not re-run (its subject is unchanged). Of `tools/rule_mutations.py`, the 8
+mutations of rule B1b (SPEC-234, M191 to M198) and the 3 of the Merkle-mutation guard before it (M199
+to M201, with the `block-shape` vectors) and the 7 of S2 and the coin rule (SPEC-235, M202 to M208)
+were run against the final reference and all caught;
+the 22 mutations of the other 0.6.0 rules were run before B1b was added; the other 123 were not
+re-run against the new reference. The formal models have not been re-cut or re-run for the 0.6.0
+rules (`models/README.md`).
+
 ## Formal models
 
 `models/` holds the TLA+ models and the Python explicit-state models of the turnstile, frozen mode,
@@ -81,7 +101,7 @@ fees and exit (`models/README.md`, findings in `models/docs/findings.md`, proven
 each part **Published**, **Adapted** or **Original (the Ycash developers)**. Documents cite some
 working repositories and studies that are not published (`yugen-pir`, `yugen-review`, `yugen-zk-b`,
 `yugen-b-eval`, `yugen-plan-draft`, `yugen-bundler`, the bundle-mining design record, the
-miner-prover developers' measurements); their conclusions are restated where they are used.
+free-movement decision record of 2026-11-30, the miner-prover developers' measurements); their conclusions are restated where they are used.
 Commit hashes quoted in the documents refer to the working history before publication.
 
 Licence: MIT, see `LICENSE`.

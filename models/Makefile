@@ -23,7 +23,9 @@ check-python: $(PY)
 # gitignored and nothing is installed system-wide. TLC runs with 1 worker.
 check-tla: $(PY)
 	@test -f tools/tla2tools.jar || { echo "tools/tla2tools.jar missing: see the comment above check-tla"; exit 1; }
-	cd tla && $(NICE) ../$(PY) tlc.py && $(NICE) ../$(PY) sweep_horizon.py && $(NICE) ../$(PY) vectors_tla.py
+	cd tla && $(NICE) ../$(PY) tlc.py && $(NICE) ../$(PY) sweep_horizon.py
+# vectors_tla.py is not run since specification 0.6.0: the safety.json kinds Vectors.tla checks are
+# removed with their rules (README.md, "Specification 0.6.0").
 
 check-turnstile check-safety check-exit check-canary: check-%: $(PY)
 	cd models && $(NICE) ../$(PY) run.py $* --traces ../out

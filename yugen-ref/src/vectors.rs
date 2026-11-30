@@ -2016,810 +2016,167 @@ fn host_fee_vectors(out: &mut Vec<Value>) {
     let bad = Node::Merge { kids: vec![sub(2, p2pkh(19))], recs: vec![p2pkh(22)] };
     out.push(json!({"kind": "host-fees", "name": "HF-7-merge-of-one-with-record-refused", "tree": tree_json(&bad), "tree_encoding": hx(&encode_tree(&bad)),
         "result": format!("{:?}", decode_tree(&encode_tree(&bad)).unwrap_err())}));
-    // HF-8: the block's budget binds (p < x): values scaled, zeros dropped from the run.
-    let (k, _) = outflow_caps(RATCHET_C0);
+    // HF-8 (restated at 0.6.0, SPEC-230): the run of a block, unscaled: v_s = P_s for every
+    // claimed script, the miner keeps the fees less the run; a script paid by both bundles
+    // has one entry, and a claimed record whose pay is 0 (its sub-bundle skipped) has none.
     let bundles = vec![
         (mrg(vec![sub(4, pqpkh(23, 2)), sub(1, pqpkh(24, 1))], pqpkh(25, 2)), vec![c(3), c(3), c(3), c(3), c(0)]),
-        (mrg(vec![sub(1, pqpkh(23, 2)), sub(1, p2pkh(26))], vec![]), vec![c(3), c(0)]),
+        (mrg(vec![sub(1, pqpkh(23, 2)), sub(1, p2pkh(26))], vec![]), vec![c(3), None]),
     ];
     let pays: Vec<BundlePay> = bundles.iter().map(|(t, a)| bundle_pay(t, a)).collect();
     let fees: u64 = pays.iter().map(|p| p.fees).sum();
     let owed = block_owed(&pays);
-    let x = fees - fees * CANARY_RESERVE_PERMILLE / 1000;
-    // p just under x / min P_s: the smallest P_s scales to 0, the largest does not.
-    let kf_block = (x - 1) / owed.iter().map(|o| o.1).min().unwrap();
-    let mut g = 0u64;
-    let split = fee_outflow(fees, &owed.iter().map(|o| o.1).collect::<Vec<_>>(), kf_block, 0, k, &mut g);
-    let run = record_run(&owed, &split.hosts);
-    assert!(split.paid < split.income && run.len() < owed.len());
-    out.push(json!({"kind": "host-fees", "name": "HF-8-budget-binds", "k": k.to_string(), "kf_block": kf_block.to_string(), "af_block": "0",
+    let run = run_of(&owed);
+    let paid: u64 = run.iter().map(|x| x.1).sum();
+    assert!(run.len() == owed.len() && run.len() == 3 && !run.iter().any(|x| x.0 == p2pkh(26)));
+    assert!(paid <= fees * PROVER_PERMILLE / 1000 && fees - paid >= fees * 400 / 1000);
+    out.push(json!({"kind": "host-fees", "name": "HF-8-run-unscaled",
         "bundles": bundles.iter().map(|(t, a)| json!({"tree": tree_json(t), "applied": applied_json(a)})).collect::<Vec<_>>(),
-        "fees": fees.to_string(), "income": split.income.to_string(), "paid": split.paid.to_string(),
+        "fees": fees.to_string(),
         "owed": owed.iter().map(|o| json!([hx(&o.0), o.1.to_string(), o.2])).collect::<Vec<_>>(),
-        "values": split.hosts.iter().map(|v| v.to_string()).collect::<Vec<_>>(), "miner": split.miner.to_string(),
+        "miner": (fees - paid).to_string(),
         "run": run.iter().map(|(s, v)| json!([hx(s), v.to_string()])).collect::<Vec<_>>()}));
 }
 
 fn v_safety() -> Value {
-    use crate::safety::*;
     let mut out = Vec::new();
-    // Ratchet (S-7): period boundaries, between them, the ceiling, a freeze.
-    let (c0, p, cmax) = (RATCHET_C0, RATCHET_P, RATCHET_CMAX);
-    let h0 = 1_000_000u32;
-    let mut heights = vec![0u32, h0, h0 + 1, h0 + 7, h0 + p / 2, h0 + p - 1, h0 + p, h0 + p + 1, h0 + 3 * p + 12_345, h0 + 6 * p - 1, h0 + 6 * p, h0 + 9 * p];
-    heights.sort_unstable();
-    for &h in &heights {
-        out.push(json!({"kind": "ratchet", "h": h, "h0": h0, "c0": c0.to_string(), "p": p, "cmax": cmax.to_string(), "frozen_at": null,
-            "cap": ratchet_cap(h, h0, c0, p, cmax, None).to_string()}));
-    }
-    // Small scale, where the float formula and the step formula both differ.
-    for h in [0u32, 5, 16, 17, 23, 31, 32, 47, 90] {
-        out.push(json!({"kind": "ratchet", "h": h, "h0": 0, "c0": "7", "p": 16, "cmax": "10000", "frozen_at": null,
-            "cap": ratchet_cap(h, 0, 7, 16, 10_000, None).to_string()}));
-    }
-    for h in [h0 + p + 5, h0 + 2 * p] {
-        out.push(json!({"kind": "ratchet", "h": h, "h0": h0, "c0": c0.to_string(), "p": p, "cmax": cmax.to_string(), "frozen_at": h0 + p,
-            "cap": ratchet_cap(h, h0, c0, p, cmax, Some(h0 + p)).to_string()}));
-    }
-    // Outflow caps as fractions of the value cap (S-5, SPEC-83): K and Ks of the
-    // window that holds h, from cap at the window's first height.
-    for &h in &[h0, h0 + 1, h0 + OUTFLOW_WINDOW - 1, h0 + OUTFLOW_WINDOW, h0 + p / 2 + 17, h0 + p, h0 + 3 * p + 12_345, h0 + 6 * p, h0 + 9 * p] {
-        let ws = window_start(h, h0);
-        let capv = ratchet_cap(ws, h0, c0, p, cmax, None);
-        let (k, ks) = outflow_caps(capv);
-        out.push(json!({"kind": "outflow-caps", "h": h, "h0": h0, "window_start": ws, "cap_at_window_start": capv.to_string(), "k": k.to_string(), "ks": ks.to_string()}));
-    }
-    for capv in [0u64, 1, 7, 8, 31, 32, 999, 1000, u64::MAX] {
-        let (k, ks) = outflow_caps(capv);
-        out.push(json!({"kind": "outflow-caps", "cap_at_window_start": capv.to_string(), "k": k.to_string(), "ks": ks.to_string()}));
-    }
-    // Outflow classification (S-5), at the activation window's K and Ks.
-    let (k, ks) = outflow_caps(RATCHET_C0);
-    let tau = SMALL_WITHDRAWAL_MAX;
-    for (amount, gross, imm) in [(tau, 0, 0), (tau + 1, 0, 0), (tau, ks - tau + 1, ks - tau + 1), (tau, ks, ks - tau), (1, k - 1, 0), (2, k - 1, 0), (k, 0, 0), (k + 1, 0, 0), (tau / 2, k - tau / 2, ks)] {
-        out.push(json!({"kind": "outflow", "amount": amount.to_string(), "gross": gross.to_string(), "immediate": imm.to_string(),
-            "k": k.to_string(), "ks": ks.to_string(), "tau": tau.to_string(), "result": format!("{:?}", classify_withdrawal(amount, gross, imm, k, ks, tau))}));
-    }
-    for (g, b) in [(0u64, 1_000u64), (50, 1_000), (51, 1_000), (u64::MAX, u64::MAX)] {
-        out.push(json!({"kind": "maturity", "trailing_gross": g.to_string(), "pool_balance": b.to_string(), "blocks": maturity_blocks(g, b)}));
-    }
-    // Pause (R-8, P-1): a signal history and the resulting pause state.
-    {
-        let tags: Vec<u32> = (0..3000u32).map(|h| if (100..1300).contains(&h) || (2600..2700).contains(&h) { HALT_SIGNAL_NEED } else { 0 }).collect();
-        let mut st = Pause::default();
-        let mut paused = Vec::new();
-        for (h, &t) in tags.iter().enumerate() {
-            st.step(h as u32, t);
-            paused.push(st.paused(h as u32));
-        }
-        let ranges: Vec<[u32; 2]> = {
-            let mut r = Vec::new();
-            let mut start = None;
-            for (h, &p) in paused.iter().chain([false].iter()).enumerate() {
-                match (p, start) { (true, None) => start = Some(h as u32), (false, Some(s)) => { r.push([s, h as u32]); start = None } _ => {} }
-            }
-            r
-        };
-        let pz = |h: u32| paused.get(h as usize).copied().unwrap_or(false);
-        out.push(json!({"kind": "pause", "signal_from_to": [[100, 1300], [2600, 2700]], "paused_ranges": ranges,
-            "maturity_examples": [[50, EXIT_MATURITY, mature_at(50, EXIT_MATURITY, &pz)], [2000, EXIT_MATURITY, mature_at(2000, EXIT_MATURITY, &pz)]]}));
-    }
-    // Provers' pay (13.3.3; per proof since 0.5.1, SPEC-209): HF-1 to HF-10.
     host_fee_vectors(&mut out);
-    // Bounties as a share of the pool (R-15, SPEC-84); since 0.3.1 only the claim's
-    // own outputs, at most BOUNTY_AT_CLAIM, are paid at the claim (SPEC-105).
-    for (pool, permille) in [(0u64, BOUNTY_FREEZE_PERMILLE), (BOUNTY_MIN * 10 - 1, BOUNTY_FREEZE_PERMILLE), (BOUNTY_MIN * 10, BOUNTY_FREEZE_PERMILLE), (BOUNTY_MIN * 10 + 10, BOUNTY_FREEZE_PERMILLE),
-        (RATCHET_CMAX, BOUNTY_FREEZE_PERMILLE), (RATCHET_CMAX, BOUNTY_SYSTEM_PERMILLE), (MAX_MONEY, BOUNTY_RECURSION_PERMILLE), (u64::MAX, 1000)] {
-        let e = bounty_entitlement(pool, permille, BOUNTY_MIN);
-        for at_claim in [BOUNTY_AT_CLAIM, CANARY_CLAIM_MIN, CANARY_VALUE, 0] {
-            let (now, later) = bounty_split(e, at_claim);
-            out.push(json!({"kind": "bounty", "pool_balance": pool.to_string(), "permille": permille, "min": BOUNTY_MIN.to_string(), "entitlement": e.to_string(),
-                "at_claim": at_claim.to_string(), "paid_now": now.to_string(), "bounty_claim": later.to_string()}));
-        }
-    }
-    // Netting by lambda times the over-claim (SPEC-105): "lambda-1-would-pay" cases pay
-    // more under the 0.3 rule (lambda = 1).
-    for (claims, over, lambda, avail) in [(vec![5u64, 7], 0u128, BOUNTY_NET_LAMBDA, 100u128), (vec![5, 7], 0, BOUNTY_NET_LAMBDA, 8), (vec![5, 7], 4, BOUNTY_NET_LAMBDA, 100),
-        (vec![5, 7], 6, BOUNTY_NET_LAMBDA, 100), (vec![5, 7], 7, BOUNTY_NET_LAMBDA, 100), (vec![], 0, BOUNTY_NET_LAMBDA, 9), (vec![9], 3, BOUNTY_NET_LAMBDA, 2), (vec![5, 7], 4, 1, 100)] {
-        out.push(json!({"kind": "bounty-shares", "claims": claims.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "over_claim": over.to_string(), "lambda": lambda,
-            "available": avail.to_string(), "paid": bounty_shares(&claims, over, lambda, avail).iter().map(|x| x.to_string()).collect::<Vec<_>>()}));
-    }
-    // The incentive (I-1): a finder who took T before firing, with the over-claim measured
-    // as T less the honest value never claimed (L). Firing at once pays E.
-    {
-        let e = bounty_entitlement(RATCHET_C0, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-        let now = BOUNTY_AT_CLAIM;
-        let gap = (e - now) as u128;
-        for (name, t, l) in [("no-theft", 0u128, 0u128), ("small-theft", 1_000_000_000, 0), ("theft-half-the-deferred-part", gap / 2, 0),
-            ("theft-just-below-the-deferred-part", gap - 1, 0), ("theft-equal-to-the-deferred-part", gap, 0), ("theft-above-the-deferred-part", gap + 1_000_000_000, 0),
-            ("theft-masked-by-unclaimed-honest-value", 1_000_000_000, 1_000_000_000), ("theft-partly-masked", 4_000_000_000, 1_000_000_000)] {
-            let m = t.saturating_sub(l);
-            let pay = finder_payoff(t, m, e, now, BOUNTY_NET_LAMBDA, (e - now) as u128);
-            let pay_v03 = t + now as u128 + ((e - now) as u128).saturating_sub(m);
-            out.push(json!({"kind": "bounty-incentive", "name": name, "entitlement": e.to_string(), "at_claim": now.to_string(), "lambda": BOUNTY_NET_LAMBDA,
-                "stolen": t.to_string(), "unclaimed_honest": l.to_string(), "measured_over_claim": m.to_string(), "payoff": pay.to_string(),
-                "payoff_lambda_1": pay_v03.to_string(), "fire_at_once": e.to_string(), "firing_at_once_strictly_better": t == 0 || pay < e as u128}));
-        }
-    }
-    // The funded note's exempt withdrawal is exactly BOUNTY_AT_CLAIM (SPEC-107); 0.3 accepted
-    // every value from CANARY_VALUE up, the pool's whole balance included.
-    for vb_out in [BOUNTY_AT_CLAIM - 1, BOUNTY_AT_CLAIM, BOUNTY_AT_CLAIM + 1, CANARY_VALUE, RATCHET_C0] {
-        out.push(json!({"kind": "funded-note-withdrawal", "vb_out": vb_out.to_string(), "at_claim": BOUNTY_AT_CLAIM.to_string(), "valid": funded_note_withdrawal_ok(vb_out)}));
-    }
-    // The canary reserve (SPEC-106): accrual, payment at the claim, deferred payment from the free part.
-    {
-        let mut r = CanaryReserve::default();
-        let mut steps = Vec::new();
-        let mut rec = |r: &CanaryReserve, op: &str, arg: u64, got: Value| {
-            steps.push(json!({"op": op, "amount": arg.to_string(), "result": got, "balance": r.balance.to_string(), "unfired": r.unfired, "free": r.free().to_string()}));
-        };
-        rec(&r, "init", 0, json!(null));
-        let x = r.accrue(1_234_567_891);
-        rec(&r, "accrue", 1_234_567_891, json!(x.to_string()));
-        let x = r.pay_claim(BOUNTY_AT_CLAIM + 1).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}"));
-        rec(&r, "claim", BOUNTY_AT_CLAIM + 1, json!(x));
-        let x = r.pay_claim(CANARY_CLAIM_MIN - 1).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}"));
-        rec(&r, "claim", CANARY_CLAIM_MIN - 1, json!(x));
-        let x = r.pay_claim(BOUNTY_AT_CLAIM).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}"));
-        rec(&r, "claim", BOUNTY_AT_CLAIM, json!(x));
-        let x = r.pay_deferred(u64::MAX);
-        rec(&r, "deferred", u64::MAX, json!(x.to_string()));
-        for _ in 0..3 {
-            let x = r.pay_claim(BOUNTY_AT_CLAIM).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}"));
-            rec(&r, "claim", BOUNTY_AT_CLAIM, json!(x));
-        }
-        let x = r.pay_claim(BOUNTY_AT_CLAIM).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}"));
-        rec(&r, "claim", BOUNTY_AT_CLAIM, json!(x));
-        let x = r.accrue(5_000_000_000);
-        rec(&r, "accrue", 5_000_000_000, json!(x.to_string()));
-        let x = r.pay_deferred(50_000_000);
-        rec(&r, "deferred", 50_000_000, json!(x.to_string()));
-        out.push(json!({"kind": "canary-reserve", "init": CANARY_RESERVE_INIT.to_string(), "permille": CANARY_RESERVE_PERMILLE, "at_claim": BOUNTY_AT_CLAIM.to_string(), "steps": steps}));
-    }
-    // Single-system canaries (K-1, SPEC-102): the claim against the other system while
-    // the first break stands freezes the pool.
-    for (name, ops) in [("a-then-b-freezes", vec![("A", true), ("B", true)]), ("b-then-a-freezes", vec![("B", true), ("A", true)]),
-        ("a-released-then-b-pauses", vec![("A", true), ("releaseA", true), ("B", true)]), ("a-twice-is-invalid", vec![("A", true), ("A", true)]),
-        ("b-released-then-a-pauses", vec![("B", true), ("releaseB", true), ("A", true)])] {
-        let mut st = SystemCanaries::default();
-        let steps: Vec<Value> = ops.iter().map(|(op, _)| {
-            let got = match *op {
-                "A" => st.accept(0).map(|e| format!("{e:?}")).unwrap_or("Invalid".into()),
-                "B" => st.accept(1).map(|e| format!("{e:?}")).unwrap_or("Invalid".into()),
-                "releaseA" => { st.release(0); "ok".into() }
-                _ => { st.release(1); "ok".into() }
-            };
-            json!({"op": op, "result": got})
-        }).collect();
-        out.push(json!({"kind": "system-canaries", "name": name, "steps": steps}));
-    }
-    // The S-5 extraction bound per window (O-2), since 0.3.4 over the windows of
-    // [a, E + 1) with the exempt withdrawal (O-3, SPEC-128): under a rising cap the 0.3
-    // form with the break window's K and Ks is smaller than what the rules allow, and the
-    // 0.3.3 form misses the freezing block.
-    {
-        for (a, e, phi, fired) in [(10u32, 3 * OUTFLOW_WINDOW + 10, 0u64, false), (OUTFLOW_WINDOW - 1, 2 * OUTFLOW_WINDOW, 1_000_000, false),
-            (RATCHET_P - 5, RATCHET_P + 4 * OUTFLOW_WINDOW, 0, false), (500, 400, 0, false)] {
-            extraction_bound_vector(&mut out, a, e, phi, fired);
-        }
-    }
-    // Frozen-mode settlement (E-6) and the bounty after it (SPEC-105).
-    let cl = |v: u64, c: u32, late: bool| FrozenClaim { value: v, created: c, late };
-    for (name, bal, cut, claims, bounty_claims, outside) in [
-        ("solvent-all-paid", 10u64, 5u32, vec![cl(2, 0, false), cl(2, 1, false), cl(3, 7, false)], vec![2u64], 0u64),
-        ("oldest-first-junior-pro-rata", 6, 5, vec![cl(2, 0, false), cl(2, 1, false), cl(3, 5, false), cl(3, 9, false)], vec![2], 0),
-        ("over-claim-cancels-bounty", 4, 5, vec![cl(2, 0, false), cl(2, 0, false), cl(6, 3, false)], vec![2], 0),
-        ("late-paid-from-the-rest", 9, 5, vec![cl(2, 0, true), cl(4, 2, false), cl(2, 8, false)], vec![3], 0),
-        ("pro-rata-floor", 10, 100, vec![cl(3, 1, false), cl(3, 1, false), cl(5, 1, false)], vec![1], 0),
-        ("empty-pool", 0, 5, vec![cl(1, 0, false)], vec![5], 0),
-        ("bounty-from-outside-the-pool", 7, 5, vec![cl(3, 0, false), cl(4, 2, false)], vec![6], 10),
-        ("over-claim-netted-twice", 7, 5, vec![cl(3, 0, false), cl(6, 2, false)], vec![10], 20),
-        ("two-bounty-claims-in-firing-order", 5, 5, vec![cl(5, 1, false)], vec![4, 9], 11),
-    ] {
-        let (paid, rest, over) = settle_frozen(bal, cut, &claims);
-        assert!(paid.iter().zip(&claims).all(|(p, c)| *p <= c.value));
-        assert!(paid.iter().sum::<u64>() + rest <= bal);
-        let bounty = bounty_shares(&bounty_claims, over, BOUNTY_NET_LAMBDA, outside as u128 + rest as u128);
-        out.push(json!({"kind": "settlement", "name": name, "balance": bal.to_string(), "cutoff": cut,
-            "claims": claims.iter().map(|c| json!([c.value.to_string(), c.created, c.late])).collect::<Vec<_>>(),
-            "bounty_claims": bounty_claims.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "outside": outside.to_string(), "lambda": BOUNTY_NET_LAMBDA,
-            "paid": paid.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "rest": rest.to_string(), "over_claim": over.to_string(),
-            "bounty": bounty.iter().map(|x| x.to_string()).collect::<Vec<_>>()}));
-    }
-    safety_vectors_0_3_4(&mut out);
-    fee_outflow_vectors(&mut out);
-    safety_vectors_0_4_1(&mut out);
-    safety_vectors_0_4_2(&mut out);
-    safety_vectors_0_4_3(&mut out);
-    file_at("0.5.1", "consensus safety rules: ratchet, outflow, maturity, pause, provers' pay per proof (0.5.1), frozen settlement", "13.3", out)
+    pool_cap_vectors(&mut out);
+    file_at("0.6.0", "consensus safety rules: the provers' pay per proof and, since 0.6.0, the pool cap schedule with the turnstile and the block's running debit", "13.3", out)
 }
 
-/// A `BRANCH_ID` for a later network upgrade, for the 0.4.2 traces only: hypothetical,
-/// not a parameter (each upgrade fixes its own; §13.2.1, SPEC-163).
-pub const NEXT_BRANCH_ID_EXAMPLE: u32 = 0x5947_4e31;
-
-/// The 0.4.2 vectors (SPEC-163, SPEC-164; model finding R-1), appended after the
-/// vectors 0.4.1 had: the canaries across network upgrades under the release rule
-/// (`Branch`) and under the two rules the models showed insufficient (the release
-/// rule not followed; an anchor-height floor), in the models' units and at the
-/// provisional values; the re-armed canary of a cleared system; the canary
-/// reserve re-armed at a clear.
-fn safety_vectors_0_4_2(out: &mut Vec<Value>) {
+/// §13.3.6, §13.3.2 since 0.6.0 (SPEC-227, SPEC-228): kind `pool-cap`. Case
+/// `schedule`: a schedule, whether it is well formed and `cap(h)` at heights
+/// below, at and above each entry. Case `block`: the Yugen transfers of one
+/// block against the cap in force, the pool arithmetic alone.
+fn pool_cap_vectors(out: &mut Vec<Value>) {
     use crate::safety::*;
-    // One step of a trace: ("claim", system, anchor, branch the claim was computed under, `None`
-    // for a fresh claim computed under the branch in effect at the block)
-    // in a block at height h, or ("upgrade", clear A, clear B, the new branch) at height h.
-    #[derive(Clone, Copy)]
-    enum Op { Claim(usize, u32, Option<u32>), Upgrade(bool, bool, u32) }
-    fn op_fresh(op: Op) -> bool { matches!(op, Op::Claim(_, _, None)) }
-    let b0 = BRANCH_ID;
-    let b1 = NEXT_BRANCH_ID_EXAMPLE;
-    let traces: Vec<(&str, bool, u32, u32, Vec<(u32, Op)>)> = vec![
-        // The models' trace (1) (`ReleaseRule`, WA 2, P 1): the attacker holds system A claims
-        // anchored at 0 and 2, computed before the release; the first fires at block 1, the
-        // release replaces A at 2, the second fires at 3.
-        ("models-r1-held-claims", true, 2, 1, vec![(1, Op::Claim(0, 0, Some(b0))), (2, Op::Upgrade(true, false, b1)), (3, Op::Claim(0, 2, Some(b0)))]),
-        // The models' trace (3): A fires at 1, the release at 2; at block 2 a genuine B claim
-        // (computed under the branch in effect) and a replay of the public A claim.
-        ("models-r1-stale-replay-freeze", true, 2, 1, vec![(1, Op::Claim(0, 0, Some(b0))), (2, Op::Upgrade(true, false, b1)), (2, Op::Claim(1, 1, None)), (2, Op::Claim(0, 0, Some(b0)))]),
-        // The anchor-height floor's failure: a claim held from before the release carries an
-        // anchor height at the release (2), so the floor admits it; with a genuine B claim it freezes.
-        ("held-claim-future-anchor-freeze", true, 2, 1, vec![(1, Op::Claim(0, 0, Some(b0))), (2, Op::Upgrade(true, false, b1)), (3, Op::Claim(1, 2, None)), (3, Op::Claim(0, 2, Some(b0)))]),
-        // At the provisional values: A fires at 1,000 (anchor 992); an upgrade at 1,100 replaces
-        // A; a held claim anchored at 1,088 under the old branch is fired at 1,104; a claim
-        // against the replacing system, computed under the new branch, at 1,200 (anchor 1,184):
-        // the canary was re-armed by the clear.
-        ("upgrade-at-provisional-values", false, ANCHOR_WINDOW, PAUSE_BLOCKS, vec![(1_000, Op::Claim(0, 992, Some(b0))), (1_100, Op::Upgrade(true, false, b1)),
-            (1_104, Op::Claim(0, 1_088, Some(b0))), (1_200, Op::Claim(0, 1_184, None))]),
-        // An upgrade that clears no record still changes the branch: every held claim dies.
-        ("upgrade-without-clear-kills-held-claims", false, ANCHOR_WINDOW, PAUSE_BLOCKS, vec![(1_100, Op::Upgrade(false, false, b1)), (1_104, Op::Claim(0, 1_088, Some(b0))),
-            (1_105, Op::Claim(1, 1_088, None))]),
+    const YEC: u64 = 100_000_000;
+    let cap0 = POOL_CAP_AT_ACTIVATION;
+    let raise = 600_000u32;
+    let sched_json = |e: &[(u32, u64)]| json!(e.iter().map(|x| json!([x.0, x.1.to_string()])).collect::<Vec<_>>());
+    let act = vec![(0u32, cap0)];
+    let two = vec![(0u32, cap0), (raise, MAX_MONEY)];
+    let full = vec![(0u32, MAX_MONEY)];
+    // Schedules: well formed, with lookups.
+    let good: Vec<(&str, Vec<(u32, u64)>, Vec<u32>)> = vec![
+        ("activation-one-entry-1000000-yec", act.clone(), vec![0, 1, 499_999, 3_200_000, u32::MAX]),
+        ("one-raise-to-21000000-yec", two.clone(), vec![0, raise - 1, raise, raise + 1, u32::MAX]),
+        ("three-raises-equal-caps-allowed", vec![(0, cap0), (700_000, 5 * cap0), (800_000, 5 * cap0), (900_000, MAX_MONEY)], vec![0, 699_999, 700_000, 700_001, 799_999, 800_000, 899_999, 900_000, 900_001]),
+        ("cap-zero-is-in-range", vec![(0, 0), (5, 1)], vec![0, 4, 5, 6]),
+        ("raise-at-height-one", vec![(0, cap0), (1, 2 * cap0)], vec![0, 1, 2]),
     ];
-    for (name, units, wa, p, ops) in &traces {
-        for (rule, rn) in [(ReleaseRule::Branch, "0.4.2"), (ReleaseRule::Unenforced, "release-rule-not-followed"), (ReleaseRule::AnchorFloor, "anchor-height-floor")] {
-            let mut st = CanaryUpgrades::new(b0, *wa, *p, rule);
-            let sys = |s: usize| if s == 0 { "A" } else { "B" };
-            let steps: Vec<Value> = ops.iter().map(|&(h, op)| {
-                let (desc, result) = match op {
-                    Op::Claim(s, a, br) => {
-                        let br = br.unwrap_or(st.branch);
-                        (json!({"op": "claim", "system": sys(s), "anchor": a, "claim_branch": br, "fresh": op_fresh(op)}),
-                        match st.claim(h, s, a, br) { Ok(e) => format!("{e:?}"), Err(e) => format!("Invalid({e:?})") })
-                    }
-                    Op::Upgrade(ca, cb, br) => {
-                        let re = st.upgrade(h, br, [ca, cb]);
-                        (json!({"op": "upgrade", "clear": [ca, cb], "new_branch": br}), format!("rearmed {:?}", re))
-                    }
-                };
-                let mut d = desc;
-                let m = d.as_object_mut().unwrap();
-                m.insert("h".into(), json!(h));
-                m.insert("result".into(), json!(result));
-                m.insert("branch_after".into(), json!(st.branch));
-                m.insert("standing_after".into(), json!(st.canaries.standing));
-                m.insert("pause_end_after".into(), json!(st.pause_end));
-                m.insert("frozen_after".into(), json!(st.frozen));
-                d
-            }).collect();
-            out.push(json!({"kind": "canary-release-trace", "name": name, "rule": rn, "units": units, "window": wa, "pause_blocks": p,
-                "initial_branch": b0, "steps": steps}));
-        }
+    for (name, e, hs) in good {
+        let s = CapSchedule::new(&e).expect(name);
+        assert_eq!(s.entries(), &e[..]);
+        out.push(json!({"kind": "pool-cap", "case": "schedule", "name": name, "schedule": sched_json(&e), "well_formed": true, "error": null,
+            "lookups": hs.iter().map(|&h| json!([h, s.cap(h).to_string()])).collect::<Vec<_>>()}));
     }
-    // SPEC-167 (option (v)): the fee excess counted to G.
-    {
-        let (k, _) = outflow_caps(RATCHET_C0);
-        let kf = fee_budget(k);
-        let kb = fee_budget_per_block(kf);
-        let af = fee_excess_per_block(k);
-        // Single blocks at the provisional values with G as the window has it before the fee outflow.
-        for (name, fees, g0) in [("excess-at-af", 10_000_000_000u64, 0u64), ("excess-limited-by-gross-cap-room", 10_000_000_000, k - af / 2),
-            ("excess-gross-cap-full", 10_000_000_000, k), ("excess-within-af", 120_000_000, 0)] {
-            let mut g = g0;
-            let r = fee_outflow(fees, &[], kb, af, k, &mut g);
-            out.push(json!({"kind": "fee-outflow", "name": name, "k": k.to_string(), "kf": kf.to_string(), "kf_block": kb.to_string(), "fees": fees.to_string(),
-                "owed": Vec::<String>::new(), "af_block": af.to_string(), "g_before": g0.to_string(),
-                "base": r.base.to_string(), "excess": r.excess.to_string(), "g_after": g.to_string(),
-                "reserve_share": r.reserve_share.to_string(), "income": r.income.to_string(), "paid": r.paid.to_string(),
-                "hosts": Vec::<String>::new(), "miner": r.miner.to_string(), "over_budget": r.over_budget.to_string()}));
-        }
-        // Miner pay at 10, 50 and 100 % of §16.2's capacity (4,345 bundled transfers at BASE_FEE).
-        for pct in [10u64, 50, 100] {
-            let fees = 4_345 * BASE_FEE * pct / 100;
-            let mut g = 0u64;
-            let r = fee_outflow(fees, &[], kb, af, k, &mut g);
-            let r041 = fee_outflow_0_4_1(fees, &[], kb);
-            out.push(json!({"kind": "fee-fill", "fill_percent": pct, "fees": fees.to_string(), "income": r.income.to_string(),
-                "kf_block": kb.to_string(), "af_block": af.to_string(), "paid": r.paid.to_string(), "paid_0_4_1": r041.paid.to_string(),
-                "paid_permille_of_income": if r.income == 0 { 0 } else { r.paid as u128 * 1000 / r.income as u128 } as u64}));
-        }
-        // The cost, in the models' units (`FeeOptions` (v)): K 8, kf 1, af 2, a window of 2
-        // blocks, no reserve share at these sizes. Block 0: honest withdrawals of 6, fee income 4;
-        // block 1: a withdrawal of 1, fee income 3. Under (v) block 0's excess fills G and block
-        // 1's withdrawal queues; under 0.4.1 it is served.
-        for rule in ["0.4.2", "0.4.1"] {
-            let (k_u, kb_u, af_u) = (8u64, 1u64, if rule == "0.4.2" { 2u64 } else { 0 });
-            let mut g = 0u64;
-            let mut steps = Vec::new();
-            for (h, w, fees) in [(0u32, 6u64, 4u64), (1, 1, 3)] {
-                let class = if g + w <= k_u { g += w; "counted" } else { "queued" };
-                let r = fee_outflow(fees, &[], kb_u, af_u, k_u, &mut g);
-                steps.push(json!({"h": h, "withdraw": w, "withdrawal": class, "income": r.income, "base": r.base, "excess": r.excess,
-                    "paid": r.paid, "to_reserve": r.over_budget, "g_after": g}));
-            }
-            out.push(json!({"kind": "fee-excess-trace", "name": "models-v-units", "rule": rule, "k": k_u, "kf_block": kb_u, "af_block": af_u, "steps": steps}));
-        }
+    assert_eq!(CapSchedule::at_activation().entries(), &act[..]);
+    // Schedules: malformed, refused at start-up. `error` is the reference's label of the
+    // first fault it finds; the rule is `well_formed`.
+    let bad: Vec<(&str, Vec<(u32, u64)>, ScheduleError)> = vec![
+        ("refused-empty", vec![], ScheduleError::Empty),
+        ("refused-first-height-not-zero", vec![(1, cap0)], ScheduleError::FirstHeight),
+        ("refused-first-height-is-an-activation-height", vec![(3_200_000, cap0)], ScheduleError::FirstHeight),
+        ("refused-repeated-height", vec![(0, cap0), (raise, 2 * cap0), (raise, 3 * cap0)], ScheduleError::Height(2)),
+        ("refused-repeated-height-zero", vec![(0, cap0), (0, 2 * cap0)], ScheduleError::Height(1)),
+        ("refused-falling-height", vec![(0, cap0), (700_000, 2 * cap0), (raise, 3 * cap0)], ScheduleError::Height(2)),
+        ("refused-falling-cap", vec![(0, cap0), (raise, cap0 - 1)], ScheduleError::CapFalls(1)),
+        ("refused-falling-cap-after-a-raise", vec![(0, cap0), (raise, MAX_MONEY), (700_000, 2 * cap0)], ScheduleError::CapFalls(2)),
+        ("refused-cap-above-max-money", vec![(0, MAX_MONEY + 1)], ScheduleError::CapRange(0)),
+        ("refused-raise-above-max-money", vec![(0, cap0), (raise, MAX_MONEY + 1)], ScheduleError::CapRange(1)),
+        ("refused-cap-u64-max", vec![(0, cap0), (raise, u64::MAX)], ScheduleError::CapRange(1)),
+    ];
+    for (name, e, want) in bad {
+        assert_eq!(CapSchedule::new(&e), Err(want), "{name}");
+        out.push(json!({"kind": "pool-cap", "case": "schedule", "name": name, "schedule": sched_json(&e), "well_formed": false, "error": format!("{want:?}")}));
     }
-    // The clear re-arms the canary (SPEC-163): a claim of the replacing system after the clear pauses.
-    {
-        let mut st = SystemCanaries::default();
-        let steps: Vec<Value> = ["A", "releaseA", "A", "B", "releaseB", "B"].iter().map(|&op| {
-            let got = match op {
-                "A" => st.accept(0).map(|e| format!("{e:?}")).unwrap_or("Invalid".into()),
-                "B" => st.accept(1).map(|e| format!("{e:?}")).unwrap_or("Invalid".into()),
-                "releaseA" => { st.release(0); "ok".into() }
-                _ => { st.release(1); "ok".into() }
-            };
-            json!({"op": op, "result": got})
-        }).collect();
-        out.push(json!({"kind": "system-canaries", "name": "released-system-claimed-again", "steps": steps}));
-    }
-    // The reserve re-armed at each clear (SPEC-164): A fires, the release that confirms and
-    // clears A re-arms it before paying the deferred bounty from the free part; B fires; the
-    // release that clears B finds the reserve one claim short and its activation funding
-    // brings it up to `unfired × BOUNTY_AT_CLAIM`.
-    {
-        let mut r = CanaryReserve::default();
-        let mut steps = Vec::new();
-        let mut rec = |r: &CanaryReserve, op: &str, arg: u64, got: Value| {
-            steps.push(json!({"op": op, "amount": arg.to_string(), "result": got, "balance": r.balance.to_string(), "unfired": r.unfired, "free": r.free().to_string()}));
+    // Blocks.
+    let fee = BASE_FEE; // a bundled transfer of class 0
+    let lfee = BASE_FEE + LEAF_PROOF_FEE; // a leaf transfer of class 0
+    let leaf_dep = |v: u64| PoolTransfer { leaf: true, vb_in: v, vb_out: 0, fee: lfee };
+    let leaf_wd = |v: u64| PoolTransfer { leaf: true, vb_in: 0, vb_out: v, fee: lfee };
+    let dep = |v: u64| PoolTransfer { leaf: false, vb_in: v, vb_out: 0, fee };
+    let wd = |v: u64| PoolTransfer { leaf: false, vb_in: 0, vb_out: v, fee };
+    let xfer = PoolTransfer { leaf: false, vb_in: 0, vb_out: 0, fee };
+    let h0 = 500_000u32;
+    let big = 5_000_000 * YEC; // a deposit that fits only under the raised cap
+    let near = cap0 - YEC;
+    let half = MAX_MONEY / 2;
+    type Case<'a> = (&'a str, &'a [(u32, u64)], u32, u64, Vec<PoolTransfer>, &'a str);
+    let cases: Vec<Case> = vec![
+        // The cap at activation: exactly at it, one zatoshi above it.
+        ("leaf-deposit-to-exactly-the-cap", &act, h0, cap0 - 5_000 * YEC, vec![leaf_dep(5_000 * YEC + lfee)], "valid"),
+        ("leaf-deposit-one-zatoshi-above-the-cap", &act, h0, cap0 - 5_000 * YEC, vec![leaf_dep(5_000 * YEC + lfee + 1)], "bad-yugen-value-cap"),
+        ("leaf-deposit-into-an-empty-pool-to-the-cap", &act, h0, 0, vec![leaf_dep(cap0 + lfee)], "valid"),
+        // S3: a bundled deposit past the cap is skipped, its fee is not claimable, and a
+        // later one that fits is applied; the fee of the transfer before it made the room.
+        ("bundled-deposit-past-the-cap-is-skipped", &act, h0, cap0 - 10, vec![xfer, dep(2 * fee + 11), dep(2 * fee + 10)], "valid"),
+        ("bundled-deposit-to-exactly-the-cap-is-applied", &act, h0, cap0 - YEC, vec![dep(YEC + fee)], "valid"),
+        ("bundled-deposit-one-zatoshi-above-the-cap-is-skipped", &act, h0, cap0 - YEC, vec![dep(YEC + fee + 1), xfer], "valid"),
+        // Withdrawals are never refused or skipped by the cap, whatever their size.
+        ("withdrawals-with-the-pool-at-the-cap", &act, h0, cap0, vec![leaf_wd(123 * YEC), wd(cap0 - 123 * YEC - lfee - fee)], "valid"),
+        ("whole-pool-withdrawn-by-one-leaf", &act, h0, cap0, vec![leaf_wd(cap0 - lfee)], "valid"),
+        ("whole-pool-withdrawn-by-one-bundled-transfer", &act, h0, cap0, vec![wd(cap0 - fee)], "valid"),
+        ("withdrawal-one-zatoshi-above-the-balance", &act, h0, cap0, vec![leaf_wd(cap0 - lfee + 1)], "bad-yugen-turnstile"),
+        ("bundled-withdrawal-one-zatoshi-above-the-balance", &act, h0, 100 * YEC, vec![wd(100 * YEC - fee + 1)], "bad-yugen-turnstile"),
+        ("fee-above-the-balance", &act, h0, fee - 1, vec![xfer], "bad-yugen-turnstile"),
+        // A withdrawal earlier in the block makes room for a deposit after it: the cap reads B_0 - D.
+        ("withdrawal-makes-room-for-a-later-leaf-deposit", &act, h0, cap0, vec![leaf_wd(50 * YEC), leaf_dep(50 * YEC + 2 * lfee)], "valid"),
+        ("leaf-deposit-before-the-withdrawal-that-would-make-room", &act, h0, cap0, vec![leaf_dep(50 * YEC + 2 * lfee), leaf_wd(50 * YEC)], "bad-yugen-value-cap"),
+        // A balance above the cap cannot occur on a chain (caps never fall, only a deposit raises
+        // B); the arithmetic is fixed all the same: the cap reads deposits only.
+        ("unreachable-pool-above-the-cap-withdrawals-and-transfers-are-applied", &act, h0, cap0 + 5 * YEC, vec![leaf_wd(YEC), xfer, wd(YEC)], "valid"),
+        ("unreachable-pool-above-the-cap-leaf-deposit-below-its-fee", &act, h0, cap0 + 5 * YEC, vec![leaf_dep(1)], "bad-yugen-value-cap"),
+        // A raise: the same deposit one block before the raise height and at it.
+        ("raise-leaf-deposit-one-block-before", &two, raise - 1, near, vec![leaf_dep(big)], "bad-yugen-value-cap"),
+        ("raise-leaf-deposit-at-the-raise-height", &two, raise, near, vec![leaf_dep(big)], "valid"),
+        ("raise-bundled-deposit-one-block-before", &two, raise - 1, near, vec![xfer, dep(big)], "valid"),
+        ("raise-bundled-deposit-at-the-raise-height", &two, raise, near, vec![xfer, dep(big)], "valid"),
+        // A cap of 21,000,000 YEC: the turnstile fires first for a leaf; S3 still precedes it in a bundle.
+        ("cap-max-money-leaf-deposit-to-exactly-max-money", &full, h0, MAX_MONEY - YEC, vec![leaf_dep(YEC + lfee)], "valid"),
+        ("cap-max-money-leaf-deposit-one-zatoshi-above", &full, h0, MAX_MONEY - YEC, vec![leaf_dep(YEC + lfee + 1)], "bad-yugen-turnstile"),
+        ("cap-max-money-bundled-deposit-one-zatoshi-above-is-skipped", &full, h0, MAX_MONEY - YEC, vec![dep(YEC + fee + 1), xfer], "valid"),
+        ("raised-cap-leaf-deposit-one-zatoshi-above-max-money", &two, raise, MAX_MONEY - YEC, vec![leaf_dep(YEC + lfee + 1)], "bad-yugen-turnstile"),
+        // Rule DR: the running debit at each end of its range, and one zatoshi past it
+        // (where the turnstile fails too: DR rejects no block the turnstile accepts).
+        ("running-debit-at-minus-max-money", &full, h0, 0, vec![leaf_dep(half + lfee), leaf_dep(half + lfee)], "valid"),
+        ("running-debit-one-below-minus-max-money", &full, h0, 0, vec![leaf_dep(half + lfee), leaf_dep(half + lfee + 1)], "bad-yugen-turnstile"),
+        ("running-debit-at-plus-max-money", &full, h0, MAX_MONEY, vec![leaf_wd(half - lfee), wd(half - fee)], "valid"),
+        ("running-debit-one-above-plus-max-money", &full, h0, MAX_MONEY, vec![leaf_wd(half - lfee), wd(half - fee + 1)], "bad-yugen-turnstile"),
+        ("running-debit-returns-through-zero", &full, h0, half, vec![leaf_dep(half + lfee), leaf_wd(MAX_MONEY - lfee), dep(1_000 * YEC)], "valid"),
+        ("running-debit-largest-single-transfers", &full, h0, 0, vec![dep(MAX_MONEY), leaf_wd(MAX_MONEY - fee - lfee)], "valid"),
+    ];
+    for (name, e, h, b0, ts, want) in cases {
+        let s = CapSchedule::new(e).expect(name);
+        let cap = s.cap(h);
+        let r = pool_block(cap, b0, &ts);
+        let label = |st: &PoolStep| match st {
+            PoolStep::Applied { .. } => "applied",
+            PoolStep::SkipCap => "skipped",
+            PoolStep::ValueCap => "bad-yugen-value-cap",
+            PoolStep::Turnstile => "bad-yugen-turnstile",
         };
-        rec(&r, "init", 0, json!(null));
-        for (op, arg) in [("claim", BOUNTY_AT_CLAIM), ("rearm", 0), ("deferred", u64::MAX), ("claim", BOUNTY_AT_CLAIM), ("rearm", 0), ("deferred", u64::MAX), ("claim", CANARY_CLAIM_MIN)] {
-            let x = match op {
-                "claim" => r.pay_claim(arg).map(|v| v.to_string()).unwrap_or_else(|e| format!("{e:?}")),
-                "rearm" => r.rearm().to_string(),
-                _ => r.pay_deferred(arg).to_string(),
-            };
-            rec(&r, op, arg, json!(x));
-        }
-        out.push(json!({"kind": "canary-reserve-rearm", "init": CANARY_RESERVE_INIT.to_string(), "at_claim": BOUNTY_AT_CLAIM.to_string(), "steps": steps}));
-    }
-}
-
-/// The 0.4.3 vectors (SPEC-170, SPEC-171; model findings M-1, M-2), appended after
-/// the vectors 0.4.2 had: the maturity-doubling trigger at its boundaries (the
-/// output's own block, the block before, the far end of the trailing window, a
-/// queued entry served in a later window) and with the fee excess (excluded since
-/// 0.4.3; the 0.4.2 reading given beside it). Every block is listed as runs
-/// `[from, to, counted, excess, debited]`: what it counted to `G` (the fee excess
-/// included), of that the fee excess, and what it debited from `B`; `B` at the start
-/// of a block is `b0` less what earlier blocks debited.
-fn safety_vectors_0_4_3(out: &mut Vec<Value>) {
-    use crate::safety::*;
-    // (name, units, window, permille, exit maturity, b0, per-block (counted, excess, debited), outputs (h, created_by, queued_at))
-    type Blocks = Vec<(u64, u64, u64)>;
-    let mut traces: Vec<(&str, bool, u32, u64, u32, u64, Blocks, Vec<(u32, &str, Option<u32>)>)> = Vec::new();
-    let yec = 100_000_000u64;
-    let b0 = RATCHET_C0; // a full pool at activation (21,000 YEC)
-    // M-2, the output's own block and the block before: a withdrawal of 1,100 YEC (above 5 % of
-    // B) matures in block 10. A second output of block 10 does not see it; an output of block 11
-    // does; the trailing window still holds block 10 at block 10 + OUTFLOW_WINDOW, not one later.
-    {
-        let mut bl: Blocks = vec![(0, 0, 0); 1_200];
-        bl[10] = (1_100 * yec, 0, 1_100 * yec);
-        let w = OUTFLOW_WINDOW;
-        traces.push(("own-block-and-block-before", false, w, MATURITY_DOUBLE_PERMILLE, EXIT_MATURITY, b0, bl,
-            vec![(10, "applied", None), (11, "applied", None), (10 + w, "applied", None), (11 + w, "applied", None)]));
-    }
-    // M-2, a queued entry served in a later window: 1,000 YEC matures at block 10; 2,000 YEC is
-    // queued at block 1,000 (G + a > K) and debited then; 600 YEC matures at block 1,100; the
-    // entry is served at block 1,152, the next window's first block, where its output is created.
-    {
-        let (k, _) = outflow_caps(RATCHET_C0);
-        assert!(1_000 * yec + 2_000 * yec > k && 1_600 * yec <= k);
-        let mut bl: Blocks = vec![(0, 0, 0); 1_160];
-        bl[10] = (1_000 * yec, 0, 1_000 * yec);
-        bl[1_000] = (0, 0, 2_000 * yec);
-        bl[1_100] = (600 * yec, 0, 600 * yec);
-        bl[OUTFLOW_WINDOW as usize] = (2_000 * yec, 0, 0);
-        traces.push(("queued-entry-served-in-a-later-window", false, OUTFLOW_WINDOW, MATURITY_DOUBLE_PERMILLE, EXIT_MATURITY, b0, bl,
-            vec![(OUTFLOW_WINDOW, "served", Some(1_000))]));
-    }
-    // M-1 at the provisional values: a window of full blocks (§16.2's capacity, 4,345 bundled
-    // transfers at BASE_FEE) with no withdrawal; the excess is af a block, counted to G. An
-    // output of the next window's first block: 0.4.2 doubled its maturity, 0.4.3 does not.
-    {
-        let (k, _) = outflow_caps(RATCHET_C0);
-        let kb = fee_budget_per_block(fee_budget(k));
-        let af = fee_excess_per_block(k);
-        let fees = 4_345 * BASE_FEE;
-        let mut g = 0u64;
-        let mut bl: Blocks = Vec::new();
-        for _ in 0..OUTFLOW_WINDOW {
-            let r = fee_outflow(fees, &[], kb, af, k, &mut g);
-            bl.push((r.excess, r.excess, fees));
-        }
-        bl.push((0, 0, 0));
-        traces.push(("fee-excess-full-window", false, OUTFLOW_WINDOW, MATURITY_DOUBLE_PERMILLE, EXIT_MATURITY, b0, bl,
-            vec![(OUTFLOW_WINDOW - 1, "applied", None), (OUTFLOW_WINDOW, "applied", None)]));
-    }
-    // M-1, the models' trace (`FeeQueue`, units: window 2, permille 50, M 1, B 60): block 0
-    // paused; block 1 an honest withdrawal of 1 and fee income 3 (base 1, excess 2); block 2 a
-    // withdrawal of 7. Its withdrawals alone (1) are below 50 permille of B = 56.
-    traces.push(("models-m1-units", true, 2, 50, 1, 60, vec![(0, 0, 0), (3, 2, 4), (7, 0, 7)], vec![(2, "applied", None)]));
-
-    for (name, units, w, permille, m, b0, bl, outs) in traces {
-        let blocks: Vec<BlockOutflow> = bl.iter().map(|&(c, e, _)| BlockOutflow { counted: c, excess: e }).collect();
-        let b_at = |h: u32| b0 - bl[..h as usize].iter().map(|x| x.2).sum::<u64>();
-        // Runs of equal blocks.
-        let mut runs: Vec<Value> = Vec::new();
-        let mut i = 0usize;
-        while i < bl.len() {
-            let mut j = i;
-            while j + 1 < bl.len() && bl[j + 1] == bl[i] { j += 1; }
-            if bl[i] != (0, 0, 0) {
-                runs.push(json!([i, j, bl[i].0.to_string(), bl[i].1.to_string(), bl[i].2.to_string()]));
+        let result = r.invalid.as_ref().map(label).unwrap_or("valid");
+        assert_eq!(result, want, "{name}");
+        // Replay for the per-step state: B and D after each step.
+        let (mut b, mut dd) = (b0, 0i64);
+        let steps: Vec<Value> = r.steps.iter().map(|(d, st)| {
+            if let PoolStep::Applied { balance, debit } = st {
+                b = *balance;
+                dd = *debit;
             }
-            i = j + 1;
-        }
-        let outputs: Vec<Value> = outs.iter().map(|&(h, by, q)| {
-            let t = trigger_outflow(&blocks, 0, h, w);
-            let t42 = trigger_outflow_0_4_2(&blocks, 0, h, w);
-            let to = trigger_outflow_own_block(&blocks, 0, h, w);
-            let b = b_at(h);
-            let mut o = json!({"h": h, "created_by": by, "b_start": b.to_string(),
-                "trigger": t.to_string(), "blocks": maturity_blocks_with(t, b, permille, m),
-                "trigger_0_4_2": t42.to_string(), "blocks_0_4_2": maturity_blocks_with(t42, b, permille, m),
-                "trigger_own_block": to.to_string(), "blocks_own_block": maturity_blocks_with(to, b, permille, m)});
-            if let Some(qh) = q {
-                let tq = trigger_outflow(&blocks, 0, qh, w);
-                let bq = b_at(qh);
-                let mm = o.as_object_mut().unwrap();
-                mm.insert("queued_at".into(), json!(qh));
-                mm.insert("b_start_when_queued".into(), json!(bq.to_string()));
-                mm.insert("trigger_if_created_when_queued".into(), json!(tq.to_string()));
-                mm.insert("blocks_if_created_when_queued".into(), json!(maturity_blocks_with(tq, bq, permille, m)));
-            }
-            o
+            json!({"debit": d.to_string(), "result": label(st), "balance": b.to_string(), "running_debit": dd.to_string()})
         }).collect();
-        out.push(json!({"kind": "maturity-trigger", "name": name, "units": units, "window": w, "permille": permille, "exit_maturity": m,
-            "b0": b0.to_string(), "heights": bl.len(), "runs": runs, "outputs": outputs}));
+        assert!(r.invalid.is_some() || (b0 as i128 - r.debit as i128 == r.balance as i128 && r.balance <= cap.max(b0)));
+        out.push(json!({"kind": "pool-cap", "case": "block", "name": name, "schedule": sched_json(e), "h": h, "cap": cap.to_string(),
+            "balance_before": b0.to_string(),
+            "transfers": ts.iter().map(|t| json!({"leaf": t.leaf, "vb_in": t.vb_in.to_string(), "vb_out": t.vb_out.to_string(), "fee": t.fee.to_string()})).collect::<Vec<_>>(),
+            "steps": steps, "result": result, "balance_after": r.balance.to_string(), "running_debit": r.debit.to_string(),
+            "fees": r.fees.to_string(), "skipped_fees": r.skipped_fees.to_string()}));
     }
 }
-
-/// The 0.4.1 vectors (SPEC-156 to SPEC-158; models O-5, P-2), appended after the
-/// vectors 0.4 had: the block's fee budget at three caps, the models' fee trace
-/// under the budget per block, finding O-5's trace (the first miner of a window
-/// takes every later miner's fee income under 0.4's window budget, not under
-/// 0.4.1's), and finding P-2's trace (a canary pause's cool-down refuses the
-/// miners' signal under 0.4, not under 0.4.1), each in the models' units and at
-/// the provisional values.
-fn safety_vectors_0_4_1(out: &mut Vec<Value>) {
-    use crate::safety::*;
-    // The block's fee budget (SPEC-156, SPEC-158) and the honest load at which it binds.
-    for c in [RATCHET_C0, 2 * RATCHET_C0, RATCHET_CMAX] {
-        let (k, _) = outflow_caps(c);
-        let kf = fee_budget(k);
-        let kb = fee_budget_per_block(kf);
-        // Bounded search: the budget binds by n = kb / f * 2 + 2 under the rule (x = 0.98 n f);
-        // a rule without a budget (mutation M61) stops at the bound instead of looping for ever.
-        // Since 0.4.2 (SPEC-167): also the load paid in full with the excess allowance `af`,
-        // the gross cap having room (G = 0 before the block).
-        let af = fee_excess_per_block(k);
-        let most = |f: u64| (0..=kb / f * 2 + 2).take_while(|&n| fee_outflow_0_4_1(n * f, &[], kb).over_budget == 0).last().unwrap();
-        let most_v = |f: u64| (0..=(kb + af) / f * 2 + 2).take_while(|&n| { let mut g = 0; fee_outflow(n * f, &[], kb, af, k, &mut g).over_budget == 0 }).last().unwrap();
-        out.push(json!({"kind": "fee-budget", "cap": c.to_string(), "permille": OUTFLOW_FEE_PERMILLE, "k": k.to_string(), "kf": kf.to_string(),
-            "kf_block": kb.to_string(), "window_paid_at_most": (kb * OUTFLOW_WINDOW as u64).to_string(),
-            "most_transfers_within_budget_at_base_fee": most(BASE_FEE), "most_transfers_within_budget_at_8_base_fee": most(8 * BASE_FEE),
-            "excess_permille": OUTFLOW_FEE_EXCESS_PERMILLE, "af_block": af.to_string(), "window_excess_at_most": (af * OUTFLOW_WINDOW as u64).to_string(),
-            "most_transfers_paid_in_full_at_base_fee": most_v(BASE_FEE), "most_transfers_paid_in_full_at_8_base_fee": most_v(8 * BASE_FEE),
-            "forger_rate_per_window": (k + kf).to_string()}));
-    }
-    // The models' fee trace under the budget per block (`fees/O-5 fix`, units): K = 2, Ks = 1,
-    // Kf = 2 so kf = 1 a block, windows of 2 blocks, M = 2, tau = 1, one unit of fee income
-    // per forged transfer, the blocks of `fee-outflow-trace`.
-    {
-        let (k_u, ks_u, kf_u, wn, m, tau) = (2u64, 1u64, 2u64, 2u32, 2u32, 1u64);
-        let kb_u = kf_u / wn as u64;
-        let blocks: [&[u64]; 2] = [&[2, 0], &[0, 0]];
-        let (mut pend, mut extracted, mut to_reserve, mut g, mut i_) = (Vec::<(u32, u64)>::new(), 0u64, 0u64, 0u64, 0u64);
-        let mut steps = Vec::new();
-        for (h, txs) in blocks.iter().enumerate() {
-            let h = h as u32;
-            if h % wn == 0 { g = 0; i_ = 0; }
-            let mut pb = 0u64;
-            for &a in txs.iter() {
-                let x = 1u64.min(kb_u - pb);
-                to_reserve += 1 - x;
-                pb += x;
-                if x > 0 { pend.push((h, x)); }
-                let class = if a == 0 { "none" } else if g + a > k_u { "queued" } else if a <= tau && i_ + a <= ks_u { g += a; i_ += a; extracted += a; "immediate" } else { g += a; pend.push((h, a)); "maturing" };
-                steps.push(json!({"h": h, "withdraw": a, "fee_to_forger": x, "fee_to_reserve": 1 - x, "class": class}));
-            }
-        }
-        let f = 2u32;
-        extracted += pend.iter().filter(|(c, _)| c + m <= f).map(|(_, v)| v).sum::<u64>();
-        let voided: u64 = pend.iter().filter(|(c, _)| c + m > f).map(|(_, v)| v).sum();
-        let cap = k_u + kf_u;
-        out.push(json!({"kind": "fee-outflow-trace", "name": "models-fees-trace-under-0.4.1", "rule": "0.4.1", "units": true,
-            "k": k_u, "ks": ks_u, "kf": kf_u, "kf_block": kb_u, "window_blocks": wn, "maturity": m, "tau": tau, "freeze_at": f, "steps": steps,
-            "extracted": extracted, "voided": voided, "to_reserve": to_reserve, "window_cap": cap, "within_window_cap": extracted <= cap}));
-    }
-    // O-5 (SPEC-156): the models' `FeeIncentive` trace (units: Kf = 4, windows of 4 blocks,
-    // honest fee income 1 a block, block 0's miner adds 3 of its own), then the same at the
-    // provisional values (honest load 100 transfers a block at BASE_FEE; block 0's miner adds
-    // its own transfers whose income reaches Kf). A block is short when it is paid less than
-    // min(x, kf), the share the budget per block gives it.
-    let units = (4u64, 4u32, 1u64, 3u64);
-    let (k0, _) = outflow_caps(RATCHET_C0);
-    let kf0 = fee_budget(k0);
-    let honest0 = 100 * BASE_FEE - 100 * BASE_FEE * CANARY_RESERVE_PERMILLE / 1000;
-    let own0 = kf0 - honest0 + 1;
-    for (name, (kf, wn, honest, own)) in [("models-o5-units", units), ("provisional-values-at-c0", (kf0, OUTFLOW_WINDOW, honest0, own0))] {
-        for rule in ["0.4", "0.4.1"] {
-            let kb = kf / wn as u64;
-            let (mut fw, mut short, mut first_paid, mut paid_after_first) = (0u64, 0u32, 0u64, 0u64);
-            for b in 0..wn {
-                let x = honest + if b == 0 { own } else { 0 };
-                let p = if rule == "0.4" { fee_paid_0_4(x, kf, fw) } else { x.min(kb) };
-                fw += p;
-                if p < x.min(kb) { short += 1; }
-                if b == 0 { first_paid = p } else { paid_after_first += p }
-            }
-            out.push(json!({"kind": "fee-budget-trace", "name": name, "rule": rule, "units": name == "models-o5-units", "kf": kf.to_string(), "kf_block": kb.to_string(),
-                "blocks": wn, "honest_income_per_block": honest.to_string(), "own_income_block_0": own.to_string(),
-                "paid_block_0": first_paid.to_string(), "paid_blocks_after_0": paid_after_first.to_string(), "blocks_short": short,
-                "every_miner_paid_its_share": short == 0}));
-        }
-    }
-    // P-2 (SPEC-157): the models' trace (units: P = 2, C = 2; block 0 the held system A claim,
-    // the miners signal at block 3), then at the provisional values through `Pause` (claim at
-    // 100, the miners signal at the pause's end, 1,253; and a canary claim during a pause the
-    // miners started, which keeps their cool-down under 0.4.1).
-    for rule in ["0.4", "0.4.1"] {
-        let (p_u, c_u) = (2u32, 2u32);
-        let (mut end, mut cool) = (0u32, 0u32);
-        let mut steps = Vec::new();
-        for (h, op) in [(0u32, "claim-a"), (3, "signal")] {
-            let accepted = if op == "claim-a" {
-                end = end.max(h + p_u + 1);
-                if rule == "0.4" { cool = end + c_u; }
-                true
-            } else if h < end || h >= cool {
-                end = h + p_u; cool = end + c_u; true
-            } else { false };
-            steps.push(json!({"h": h, "op": op, "accepted": accepted, "end": end, "cool_end": cool}));
-        }
-        out.push(json!({"kind": "pause-canary-trace", "name": "models-p2-units", "rule": rule, "units": true, "pause_blocks": p_u, "cooldown": c_u, "steps": steps}));
-        for (name, ops) in [("claim-then-signal-at-c0", vec![(100u32, "claim-a"), (100 + PAUSE_BLOCKS + 1, "signal")]),
-            ("signal-then-claim-at-c0", vec![(0, "signal"), (1_000, "claim-a"), (2_153, "signal"), (2_304, "signal")])] {
-            let mut st = Pause::default();
-            let steps: Vec<Value> = ops.iter().map(|&(h, op)| {
-                let accepted = if op == "claim-a" {
-                    if rule == "0.4" { st.canary_0_4(h) } else { st.canary(h) }
-                    true
-                } else {
-                    let ok = st.signal_accepted(h);
-                    st.step(h, HALT_SIGNAL_NEED);
-                    ok
-                };
-                json!({"h": h, "op": op, "accepted": accepted, "end": st.end, "cool_end": st.cool_end})
-            }).collect();
-            out.push(json!({"kind": "pause-canary-trace", "name": name, "rule": rule, "units": false, "pause_blocks": PAUSE_BLOCKS, "cooldown": PAUSE_COOLDOWN, "steps": steps}));
-        }
-    }
-}
-
-/// One `extraction-bound` vector (§13.3.5, SPEC-101, SPEC-128) with `h_act = 0`.
-fn extraction_bound_vector(out: &mut Vec<Value>, a: u32, e: u32, phi: u64, fired: bool) {
-    use crate::safety::*;
-    let h_act = 0u32;
-    let k_of = |w: u32| outflow_caps(ratchet_cap(h_act + w * OUTFLOW_WINDOW, h_act, RATCHET_C0, RATCHET_P, RATCHET_CMAX, None));
-    let e_last = e.checked_sub(EXIT_MATURITY);
-    let e_m = e_last.map_or(a, |x| (e + 1).min(x + 1));
-    let b = extraction_bound(a, e, e_last, h_act, &k_of, fired);
-    let b034 = extraction_bound_0_3_4(a, e, e_last, h_act, &k_of, phi, fired);
-    let b033 = extraction_bound_0_3_3(a, e, e.checked_sub(EXIT_MATURITY + 1), h_act, &k_of, phi);
-    let nw = |x: u32| if x > a { outflow_window(x - 1, h_act) - outflow_window(a, h_act) + 1 } else { 0 };
-    let (k0, ks0) = k_of(outflow_window(a, h_act));
-    let single = ks0 as u128 * nw(e + 1) as u128 + (k0 - ks0) as u128 * nw(e_m) as u128 + phi as u128 * e_m.saturating_sub(a) as u128
-        + if fired { BOUNTY_AT_CLAIM as u128 } else { 0 };
-    out.push(json!({"kind": "extraction-bound", "h_act": h_act, "a": a, "e": e, "e_last_matured": e_last, "e_m": e_m, "phi": phi.to_string(),
-        "funded_note_fired": fired, "fee_term": fee_term(a, e_m, h_act, &k_of).to_string(), "bound": b.to_string(), "bound_0_3_4": b034.to_string(),
-        "bound_0_3_3": b033.to_string(), "single_window_k_bound": single.to_string()}));
-}
-
-/// The 0.3.4 vectors (SPEC-127 to SPEC-131): the three traces of the models'
-/// findings K-2, O-3 and I-2, each under 0.3.3's rule (negative) and under the
-/// fixed rule (positive), the over-claim with the unspent funded note, and the
-/// incentive region of I-3 at the provisional values and at the calibration
-/// point the models checked. Appended after the vectors 0.3.3 already had.
-fn safety_vectors_0_3_4(out: &mut Vec<Value>) {
-    use crate::safety::*;
-    // K-2 (SPEC-127): the funded note fired alone. Alice deposits H; the forger spends
-    // the funded note (exempt withdrawal BOUNTY_AT_CLAIM, output note CANARY_VALUE -
-    // BOUNTY_AT_CLAIM, no forged value) and freezes the pool. Under 0.3.3 (B without the
-    // note's value) the honest holder pays for both; under 0.3.4 she loses nothing.
-    let h_dep = 150_000_000_000u64;
-    let hf = 1_000u32;
-    let z = hf - ANCHOR_WINDOW;
-    for (rule, b0) in [("0.3.3", 0u64), ("0.3.4", pool_balance_at_activation())] {
-        for (seniority, created) in [("alice-senior", 10u32), ("alice-junior", hf - 50)] {
-            for forger_claims in [true, false] {
-                let mut steps = Vec::new();
-                let (mut notes, mut bal) = (CANARY_VALUE as u128, b0 as u128);
-                steps.push(json!({"op": "activation", "notes": notes.to_string(), "balance": bal.to_string()}));
-                notes += h_dep as u128; bal += h_dep as u128;
-                steps.push(json!({"op": "deposit", "h": created, "amount": h_dep.to_string(), "notes": notes.to_string(), "balance": bal.to_string()}));
-                let rest = CANARY_VALUE - BOUNTY_AT_CLAIM;
-                notes = notes - CANARY_VALUE as u128 + rest as u128; bal -= BOUNTY_AT_CLAIM as u128;
-                steps.push(json!({"op": "funded-note-spend", "h": hf, "exempt_withdrawal": BOUNTY_AT_CLAIM.to_string(), "output_note": rest.to_string(),
-                    "notes": notes.to_string(), "balance": bal.to_string()}));
-                let mut claims = vec![FrozenClaim { value: h_dep, created, late: false }];
-                if forger_claims { claims.push(FrozenClaim { value: rest, created: hf, late: false }); }
-                let (paid, r, _) = settle_frozen(bal as u64, z, &claims);
-                out.push(json!({"kind": "funded-note-firing", "name": format!("{rule}-{seniority}-{}", if forger_claims { "forger-claims" } else { "forger-does-not-claim" }),
-                    "rule": rule, "balance_at_activation": b0.to_string(), "freeze_height": hf, "cutoff": z, "steps": steps,
-                    "pool_holds_every_note": notes == bal,
-                    "claims": claims.iter().map(|c| json!([c.value.to_string(), c.created, c.late])).collect::<Vec<_>>(),
-                    "paid": paid.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "rest": r.to_string(),
-                    "alice_loss": (h_dep - paid[0]).to_string()}));
-            }
-        }
-    }
-    // The extraction bound with the funded note fired (SPEC-128): the exempt withdrawal counts.
-    for (a, e) in [(10u32, 3 * OUTFLOW_WINDOW + 10), (2 * OUTFLOW_WINDOW, 2 * OUTFLOW_WINDOW)] {
-        extraction_bound_vector(out, a, e, 0, true);
-    }
-    // O-3 (SPEC-128): what a forger extracts when the freeze comes from a transaction of
-    // block E, against the bound as 0.3.4 writes it and as 0.3.3 wrote it.
-    {
-        let h_act = 0u32;
-        let k_of = |w: u32| outflow_caps(ratchet_cap(h_act + w * OUTFLOW_WINDOW, h_act, RATCHET_C0, RATCHET_P, RATCHET_CMAX, None));
-        for (name, maturing) in [("same-block-freeze", false), ("maturity-ending-in-the-freezing-block", true)] {
-            let a = 2 * OUTFLOW_WINDOW;
-            let e = if maturing { a + EXIT_MATURITY } else { a };
-            let mut steps = Vec::new();
-            let mut extracted = 0u128;
-            let mut pending: Option<(u32, u64)> = None;
-            for h in [a, e] {
-                if h == e && h != a {
-                    if let Some((ready, v)) = pending.take() {
-                        assert_eq!(ready, h);
-                        extracted += v as u128;
-                        steps.push(json!({"h": h, "op": "spend-matured", "amount": v.to_string()}));
-                    }
-                }
-                if h == a || h != e || maturing {
-                    let (k, ks) = k_of(outflow_window(h, h_act));
-                    let (mut g, mut i) = (0u64, 0u64);
-                    while i < ks {
-                        let amt = SMALL_WITHDRAWAL_MAX.min(ks - i);
-                        let class = classify_withdrawal(amt, g, i, k, ks, SMALL_WITHDRAWAL_MAX);
-                        assert_eq!(class, Outflow::Immediate);
-                        g += amt; i += amt; extracted += amt as u128;
-                        steps.push(json!({"h": h, "op": "withdraw", "amount": amt.to_string(), "class": format!("{class:?}")}));
-                    }
-                    if maturing && h == a {
-                        let amt = k - g;
-                        let class = classify_withdrawal(amt, g, i, k, ks, SMALL_WITHDRAWAL_MAX);
-                        assert_eq!(class, Outflow::Maturing);
-                        let ready = mature_at(h, EXIT_MATURITY, &|_| false);
-                        pending = Some((ready, amt));
-                        steps.push(json!({"h": h, "op": "withdraw", "amount": amt.to_string(), "class": format!("{class:?}"), "spendable_from": ready}));
-                    }
-                }
-                if h == e {
-                    extracted += BOUNTY_AT_CLAIM as u128;
-                    steps.push(json!({"h": h, "op": "funded-note-spend", "amount": BOUNTY_AT_CLAIM.to_string(), "class": "Exempt"}));
-                    break;
-                }
-            }
-            let e_last = e.checked_sub(EXIT_MATURITY);
-            let b = extraction_bound(a, e, e_last, h_act, &k_of, true);
-            let b034 = extraction_bound_0_3_4(a, e, e_last, h_act, &k_of, 0, true);
-            let b033 = extraction_bound_0_3_3(a, e, e.checked_sub(EXIT_MATURITY + 1), h_act, &k_of, 0);
-            // The trace has no fee income: it attains the bound's withdrawal part (0.3.4's form at phi = 0) exactly.
-            assert_eq!(extracted, b034);
-            out.push(json!({"kind": "extraction-trace", "name": name, "h_act": h_act, "a": a, "e": e, "e_last_matured": e_last, "steps": steps,
-                "extracted": extracted.to_string(), "bound": b.to_string(), "bound_0_3_4": b034.to_string(), "bound_0_3_3": b033.to_string(),
-                "within_bound": extracted <= b, "within_bound_0_3_3": extracted <= b033}));
-        }
-    }
-    // I-2 (SPEC-129): steal T, then fire the canary root, against firing at once, with the
-    // sources outside the pool at their activation value and every honest claim made
-    // (remainder 0), as in the Horizon model; under 0.3.3's order and under 0.3.4's.
-    {
-        let a0 = bounty_sources_at_activation();
-        for (name, cap, t) in [("cap-2c0-theft-tau", 2 * RATCHET_C0, SMALL_WITHDRAWAL_MAX as u128), ("cap-2c0-theft-1-yec", 2 * RATCHET_C0, 100_000_000),
-            ("cap-2c0-theft-near-the-gap", 2 * RATCHET_C0, 52_000_000_000), ("cap-2c0-theft-past-the-gap", 2 * RATCHET_C0, 60_000_000_000),
-            ("cap-c0-sources-hold", RATCHET_C0, SMALL_WITHDRAWAL_MAX as u128)] {
-            let e0 = bounty_entitlement(cap, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-            let at_once = finder_payoff(0, 0, e0, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128);
-            let e = bounty_entitlement(cap - t as u64, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-            let p033 = finder_payoff_netted_first(t, t, e, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128);
-            let p = finder_payoff(t, t, e, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128);
-            out.push(json!({"kind": "bounty-netting-trace", "name": name, "pool": cap.to_string(), "sources": a0.to_string(), "at_claim": BOUNTY_AT_CLAIM.to_string(),
-                "lambda": BOUNTY_NET_LAMBDA, "entitlement_at_once": e0.to_string(), "fire_at_once": at_once.to_string(), "stolen": t.to_string(),
-                "entitlement_after_theft": e.to_string(), "measured_over_claim": t.to_string(), "payoff_0_3_3": p033.to_string(), "payoff": p.to_string(),
-                "steal_then_fire_beats_firing_at_once_0_3_3": p033 > at_once, "steal_then_fire_beats_firing_at_once": p > at_once}));
-        }
-    }
-    // A settlement whose sources hold less than the bounty claims (SPEC-129): 0.3.3 paid
-    // 5, netting the over-claim against value the sources could not pay; 0.3.4 pays 1.
-    {
-        let claims = [FrozenClaim { value: 3, created: 0, late: false }, FrozenClaim { value: 6, created: 2, late: false }];
-        let (bal, cut, bounty_claims, outside) = (7u64, 5u32, vec![10u64], 5u64);
-        let (paid, rest, over) = settle_frozen(bal, cut, &claims);
-        let bounty = bounty_shares(&bounty_claims, over, BOUNTY_NET_LAMBDA, outside as u128 + rest as u128);
-        out.push(json!({"kind": "settlement", "name": "sources-short-of-the-bounty-claims", "balance": bal.to_string(), "cutoff": cut,
-            "claims": claims.iter().map(|c| json!([c.value.to_string(), c.created, c.late])).collect::<Vec<_>>(),
-            "bounty_claims": bounty_claims.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "outside": outside.to_string(), "lambda": BOUNTY_NET_LAMBDA,
-            "paid": paid.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "rest": rest.to_string(), "over_claim": over.to_string(),
-            "bounty": bounty.iter().map(|x| x.to_string()).collect::<Vec<_>>()}));
-    }
-    // SPEC-131: the unspent funded note counts in the over-claim. Honest value C0, the note
-    // unspent (its value in B since SPEC-127), theft T before the canary root fires.
-    for (name, v, bf, unspent) in [("note-spent-solvent", 10u128, 10u64, false), ("note-spent-short", 12, 10, false),
-        ("note-unspent-solvent", RATCHET_C0 as u128, RATCHET_C0 + CANARY_VALUE, true), ("note-unspent-short", RATCHET_C0 as u128, RATCHET_C0 + CANARY_VALUE - 1, true),
-        ("note-unspent-empty-pool", 0, CANARY_VALUE, true)] {
-        out.push(json!({"kind": "over-claim", "name": name, "total_face": v.to_string(), "balance_at_freeze": bf.to_string(), "funded_note_unspent": unspent,
-            "over_claim": over_claim(v, bf, unspent).to_string(), "over_claim_without_the_note": v.saturating_sub(bf as u128).to_string()}));
-    }
-    {
-        let a0 = bounty_sources_at_activation();
-        let honest = RATCHET_C0;
-        let b0 = honest + pool_balance_at_activation();
-        let e0 = bounty_entitlement(b0, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-        let at_once = finder_payoff(0, 0, e0, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128 + CANARY_VALUE as u128);
-        for t in [1_000_000_000u64, 50_000_000_000, CANARY_VALUE] {
-            let bf = b0 - t;
-            let r = bf - honest;
-            let e = bounty_entitlement(bf, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-            let o_without = over_claim(honest as u128, bf, false);
-            let o = over_claim(honest as u128, bf, true);
-            let p_without = finder_payoff(t as u128, o_without, e, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128 + r as u128);
-            let p = finder_payoff(t as u128, o, e, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128 + r as u128);
-            out.push(json!({"kind": "canary-value-masking", "name": format!("theft-{t}"), "honest_value": honest.to_string(), "balance_at_freeze": bf.to_string(),
-                "sources": a0.to_string(), "remainder": r.to_string(), "stolen": t.to_string(), "fire_at_once": at_once.to_string(),
-                "over_claim_without_the_note": o_without.to_string(), "over_claim": o.to_string(),
-                "payoff_without_the_note": p_without.to_string(), "payoff": p.to_string(),
-                "steal_then_fire_beats_firing_at_once_without_the_note": p_without > at_once, "steal_then_fire_beats_firing_at_once": p > at_once}));
-        }
-    }
-    // I-3 (SPEC-130): the incentive region at the provisional values and at the
-    // calibration point the Horizon model checked (informative).
-    let prov = RegionParams::provisional();
-    let cal = RegionParams { kp: 20, ip: 250, sp: 150, m: 2, lambda: 2 };
-    let a0 = bounty_sources_at_activation();
-    let c0 = RATCHET_C0;
-    let pct = |c: u64, p: u64| (c as u128 * p as u128 / 1000) as u64;
-    for (name, params, cap, pool, n, l, src) in [
-        ("provisional-c0-full-one-window", prov, c0, c0, 1u32, 0u64, a0),
-        ("provisional-c0-full-two-windows", prov, c0, c0, 2, 0, a0),
-        ("provisional-c0-pool-20-percent-floor-covers", prov, c0, pct(c0, 200), 1, 0, a0),
-        ("provisional-2c0-full-one-window", prov, 2 * c0, 2 * c0, 1, 0, a0),
-        ("provisional-2c0-pool-32-percent", prov, 2 * c0, pct(2 * c0, 320), 1, 0, a0),
-        ("provisional-2c0-pool-30-percent", prov, 2 * c0, pct(2 * c0, 300), 1, 0, a0),
-        ("provisional-2c0-pool-20-percent", prov, 2 * c0, pct(2 * c0, 200), 1, 0, a0),
-        ("provisional-4.7c0-full-one-window", prov, pct(c0, 4700), pct(c0, 4700), 1, 0, a0),
-        ("provisional-5c0-full-sources-short", prov, 5 * c0, 5 * c0, 1, 0, a0),
-        ("provisional-64c0-full-sources-short", prov, RATCHET_CMAX, RATCHET_CMAX, 1, 0, a0),
-        ("provisional-c0-full-unclaimed-5e9", prov, c0, c0, 1, 5_000_000_000, a0),
-        ("provisional-c0-full-lambda-0", RegionParams { lambda: 0, ..prov }, c0, c0, 1, 0, a0),
-        ("calibrated-example-c0-full-six-windows", cal, c0, c0, 6, 0, pct(c0, 350)),
-        ("calibrated-example-c0-pool-50-percent-six-windows", cal, c0, pct(c0, 500), 6, 0, pct(c0, 350)),
-    ] {
-        let r = incentive_region(cap, pool, n, l, src, params);
-        out.push(json!({"kind": "incentive-region", "name": name, "outflow_cap_permille": params.kp, "outflow_immediate_permille": params.ip,
-            "bounty_freeze_permille": params.sp, "maturity_windows": params.m, "lambda": params.lambda, "bounty_min": BOUNTY_MIN.to_string(),
-            "at_claim": BOUNTY_AT_CLAIM.to_string(), "cap": cap.to_string(), "pool": pool.to_string(), "windows": n, "unclaimed": l.to_string(),
-            "sources": src.to_string(), "q": r.q.to_string(), "entitlement": r.entitlement.to_string(), "d": r.d.to_string(),
-            "r1": r.r1, "r2": r.r2, "r3": r.r3, "firing_at_once_dominates": r.holds()}));
-    }
-}
-
-// ------------------------------------------------- Falcon coverage set (0.2.2)
 
 /// What one coverage candidate exercises: the target names it hits and the
 /// extreme values it reaches.
@@ -3036,105 +2393,4 @@ pub fn render(v: &Value) -> String {
     let mut s = serde_json::to_string_pretty(v).unwrap();
     s.push('\n');
     s
-}
-
-/// O-4 (0.4, SPEC-148) as 0.4.1 restates it (SPEC-156, O-5; SPEC-158): the fee
-/// outflow of §13.3.3 and §13.3.5 with the block's budget `kf = floor(Kf /
-/// OUTFLOW_WINDOW)`. Single blocks at the provisional values, one window of
-/// honest blocks at the capacity of §16.2 paying `BASE_FEE` each (with what 0.4's
-/// window counter paid, for comparison), and the models' trace (`yugen-models`
-/// `fees`, units) under 0.3.4's rule and under 0.4's.
-fn fee_outflow_vectors(out: &mut Vec<Value>) {
-    use crate::safety::*;
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kf = fee_budget(k);
-    let kb = fee_budget_per_block(kf);
-    let af = fee_excess_per_block(k);
-    let cases: [(&str, u64, Vec<u64>); 6] = [
-        ("within-budget", 1_000_000, vec![400_000, 90_000]),
-        ("budget-binds", 10_000_000_000, vec![4_900_000_000]),
-        ("budget-binds-two-hosts", 10_000_000_000, vec![4_900_000_000, 0]),
-        ("no-fees", 0, vec![]),
-        ("rounding-to-the-miner", 3 * kb / 2 + 7, vec![kb / 3, kb / 3]),
-        ("hosts-at-the-share-limit", 2 * kb, vec![kb - kb / 50]),
-    ];
-    for (name, fees, owed) in cases {
-        // Since 0.4.2 (SPEC-167): at the window's first block (G = 0), so the excess has room.
-        let mut g = 0u64;
-        let r = fee_outflow(fees, &owed, kb, af, k, &mut g);
-        assert_eq!(r.paid + r.over_budget, r.income);
-        assert_eq!(r.miner + r.hosts.iter().sum::<u64>(), r.paid);
-        out.push(json!({"kind": "fee-outflow", "name": name, "k": k.to_string(), "kf": kf.to_string(), "kf_block": kb.to_string(), "fees": fees.to_string(),
-            "owed": owed.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "af_block": af.to_string(), "g_before": "0",
-            "base": r.base.to_string(), "excess": r.excess.to_string(), "g_after": g.to_string(),
-            "reserve_share": r.reserve_share.to_string(), "income": r.income.to_string(), "paid": r.paid.to_string(),
-            "hosts": r.hosts.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "miner": r.miner.to_string(),
-            "over_budget": r.over_budget.to_string()}));
-    }
-    // One window of full blocks (4,345 bundled transfers at BASE_FEE, §16.2's capacity),
-    // and the thresholds of §13.3.5: 581 and 582 a block at BASE_FEE, 72 and 73 at 8 x BASE_FEE.
-    for (name, n, fee) in [("capacity-at-base-fee-at-c0", 4_345u64, BASE_FEE), ("581-at-base-fee-at-c0", 581, BASE_FEE),
-        ("582-at-base-fee-at-c0", 582, BASE_FEE), ("72-at-8-base-fee-at-c0", 72, 8 * BASE_FEE), ("73-at-8-base-fee-at-c0", 73, 8 * BASE_FEE)] {
-        let per_block = n * fee;
-        let (mut paid, mut over, mut first_short) = (0u64, 0u64, None);
-        let (mut paid04, mut first04) = (0u64, None);
-        let (mut paid041, mut first041, mut g) = (0u64, None, 0u64);
-        for b in 0..OUTFLOW_WINDOW {
-            // 0.4.2 (SPEC-167): no withdrawals in this window, so G holds the excess only.
-            let r = fee_outflow(per_block, &[], kb, af, k, &mut g);
-            let r041 = fee_outflow_0_4_1(per_block, &[], kb);
-            if r041.paid < r041.income && first041.is_none() {
-                first041 = Some(b);
-            }
-            paid041 += r041.paid;
-            if r.paid < r.income && first_short.is_none() {
-                first_short = Some(b);
-            }
-            paid += r.paid;
-            over += r.over_budget;
-            let p04 = fee_paid_0_4(r.income, kf, paid04);
-            if p04 < r.income && first04.is_none() {
-                first04 = Some(b);
-            }
-            paid04 += p04;
-        }
-        out.push(json!({"kind": "fee-outflow-window", "name": name, "k": k.to_string(), "kf": kf.to_string(), "kf_block": kb.to_string(), "blocks": OUTFLOW_WINDOW,
-            "transfers_per_block": n, "fee_per_transfer": fee.to_string(),
-            "fees_per_block": per_block.to_string(), "paid_in_window": paid.to_string(), "to_reserve_over_budget": over.to_string(),
-            "first_block_over_budget": first_short, "af_block": af.to_string(), "excess_in_window": g.to_string(),
-            "paid_in_window_0_4_1": paid041.to_string(), "first_block_over_budget_0_4_1": first041,
-            "paid_in_window_0_4": paid04.to_string(), "first_block_over_budget_0_4": first04}));
-    }
-    // The models' trace (`fees/spec 0.3.4` against `fees/O-4 fix`), in units: K = 2, Ks = 1,
-    // windows of 2 blocks, M = 2, tau = 1, one unit of fee income to the forger per forged
-    // transfer. Block 0: break, a withdrawal of 2 with its fee and a fee-only transfer;
-    // block 1: two fee-only transfers; block 2: frozen at its start, matured outputs spent
-    // first. 0.3.4 lets 4 out in window 0 against K = 2; the fix (Kf = 1) at most K + Kf.
-    for (rule, kf_units) in [("0.3.4", None), ("0.4", Some(1u64))] {
-        let (k_u, ks_u, wn, m, tau) = (2u64, 1u64, 2u32, 2u32, 1u64);
-        let blocks: [&[u64]; 2] = [&[2, 0], &[0, 0]];
-        let (mut pend, mut extracted, mut to_reserve, mut fw, mut g, mut i_) = (Vec::<(u32, u64)>::new(), 0u64, 0u64, 0u64, 0u64, 0u64);
-        let mut steps = Vec::new();
-        for (h, txs) in blocks.iter().enumerate() {
-            let h = h as u32;
-            if h % wn == 0 { g = 0; i_ = 0; fw = 0; }
-            for &a in txs.iter() {
-                let x = match kf_units { None => 1, Some(kf) => 1u64.min(kf - fw) };
-                to_reserve += 1 - x;
-                fw += x;
-                if x > 0 { pend.push((h, x)); }
-                let class = if a == 0 { "none" } else if g + a > k_u { "queued" } else if a <= tau && i_ + a <= ks_u { g += a; i_ += a; extracted += a; "immediate" } else { g += a; pend.push((h, a)); "maturing" };
-                steps.push(json!({"h": h, "withdraw": a, "fee_to_forger": x, "fee_to_reserve": 1 - x, "class": class}));
-            }
-        }
-        // Block 2: frozen at its start; outputs whose maturity has ended are spent first.
-        let f = 2u32;
-        let matured: u64 = pend.iter().filter(|(c, _)| c + m <= f).map(|(_, v)| v).sum();
-        let voided: u64 = pend.iter().filter(|(c, _)| c + m > f).map(|(_, v)| v).sum();
-        extracted += matured;
-        let cap = k_u + kf_units.unwrap_or(0);
-        out.push(json!({"kind": "fee-outflow-trace", "name": format!("models-fees-trace-under-{rule}"), "rule": rule, "units": true,
-            "k": k_u, "ks": ks_u, "kf": kf_units, "window_blocks": wn, "maturity": m, "tau": tau, "freeze_at": f, "steps": steps,
-            "extracted": extracted, "voided": voided, "to_reserve": to_reserve, "window_cap": cap, "within_window_cap": extracted <= cap}));
-    }
 }

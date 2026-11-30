@@ -27,6 +27,21 @@ weight, the run's cap (SPEC-202d, e, g restated for the record list), and the pa
 Since 0.5.0 (SPEC-202 to SPEC-205): the pot, LEAFFEE in the density, U_b without unclaimed records, a merge of one
 with a record, an unclaimed merge hashed, 0.4.9's share bound, the payout templates, the run at the head, zero outputs
 kept, a zero-paid record counted as first paid, and W5's term for zero values.
+Since 0.6.0 (free movement): the reverts of the withdrawn rules are removed with the checks they
+edited (the queue, voiding, K, the extraction bound, bounties, the reserve, the fee budgets, the
+canary pause and release, the maturity trigger); added: a per-withdrawal maximum and a maturity lock
+put back (SPEC-226), each condition of a well-formed schedule dropped, the lookup misread, the leaf
+and the bundled deposit rule dropped or applied to the other kind or to a withdrawal (SPEC-227), each
+bound of the turnstile dropped and the running debit not carried (SPEC-228), the run scaled by
+0.5.5's reserve share (SPEC-230), a skipped fee not kept apart (SPEC-233), and the leaf shapes dropped
+(SPEC-219, SPEC-220). Retired at 0.6.0: SPEC-204b (zero outputs kept) and SPEC-205 (W5's term for
+zero values): with the run unscaled no listed script has the value 0, so both edits change nothing.
+Since 0.6.0's rule B1b (SPEC-234): its window one block short or long, the window's last block left
+out, each clause dropped, "an earlier transaction" read as "any other", the bundle flag ignored, and
+clause (a) read over earlier bundles only; and the Merkle-mutation guard before it (the guard dropped,
+narrowed to the last pair of an even level, or B1b's verdict taken first). Since SPEC-235 (S2 and B6's coin rule as ycashd
+decides them): unspendable outputs created, each half of the unspendable test dropped or its bound
+off by one, the coinbase or the same-block clause dropped, the coin rule dropped or tested before S3.
 """
 import os, shutil, subprocess, sys
 
@@ -34,28 +49,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(ROOT, "target", "checker-reverts")
 
 REVERTS = [
-    ("B-1", "check_bundle.py", "                if u[\"txid\"] == q[\"txid\"] and u[\"index\"] in q[\"outputs\"]: u[\"spendable_from\"] = h + M",
-     "                if u[\"txid\"] == q[\"txid\"] and u[\"index\"] in q[\"outputs\"]: u[\"spendable_from\"] = h + M\n            st[\"balance\"] = str(int(st[\"balance\"]) - int(q[\"amount\"]))"),
-    ("B-2", "check_bundle.py", "                    st[\"balance\"] = str(int(st[\"balance\"]) + int(u[\"value\"])); voided += int(u[\"value\"])",
-     "                    voided += int(u[\"value\"])"),
-    ("B-3", "check_bundle.py", "                    stack.append(dict(balance=st[\"balance\"], gross=st[\"gross\"], immediate=st[\"immediate\"], window=st[\"window\"]))",
-     "                    stack.append(dict(balance=st[\"balance\"], gross=step[\"result\"][\"chain_after\"][\"gross\"], immediate=step[\"result\"][\"chain_after\"][\"immediate\"], window=step[\"result\"][\"chain_after\"][\"window\"]) if not any('bundle' in x for x in step['items'] if isinstance(x, dict)) else dict(balance=st[\"balance\"], gross=st[\"gross\"], immediate=st[\"immediate\"], window=st[\"window\"]))"),
-    ("B-4", "check_bundle.py", "        if vout_ > K: return f\"AboveWindowCap({i})\"", "        pass"),
-    ("O-1", "check_bundle.py", "            if G + a > K: cls, frm = \"Queued\"", "            if False: cls, frm = \"Queued\""),
-    ("O-2", "check_vectors.py", "b = sum(KK(w)[1] for w in W(E + 1)) + sum(", "b = KK((a - ha) // 1152)[1] * len(W(E + 1)) + sum("),
-    ("K-1", "check_vectors.py", "else: fired.add(op); r = \"Freeze\" if ({\"A\", \"B\"} - {op}) & standing else \"Pause\"; standing.add(op)",
-     "else: fired.add(op); r = \"Pause\"; standing.add(op)"),
     ("X-4", "check_vectors.py", "                lim = min(c[\"pos\"], payouts[c[\"nkc\"]][1]) if c[\"nkc\"] in payouts else c[\"pos\"]",
      "                lim = c[\"pos\"]"),
     ("X1 cap", "check_vectors.py", "        if cap[0] is not None and r[\"v\"] > cap[0]: return \"AboveWindowCap\"", "        pass"),
     ("W-1", "check_bundle.py", "    if sum(t[\"bytes\"] for t in heavy) > BMAX - RB: return \"BundleBytes\"", "    pass"),
     ("W-2", "check_bundle.py", "    heavy = [t for t in txs if t[\"kind\"] in (\"Bundle\", \"RecursionClaim\")]",
      "    heavy = [t for t in txs if t[\"kind\"] == \"Bundle\"]\n    for t in txs:\n        if t[\"kind\"] == \"RecursionClaim\": t[\"kind\"] = \"Leaf\""),
-    ("I-1", "check_vectors.py", "left = max(0, min(sum(int(x) for x in v[\"bounty_claims\"]), int(v[\"outside\"]) + R) - v[\"lambda\"] * over)",
-     "left = max(0, min(sum(int(x) for x in v[\"bounty_claims\"]), R) - over)"),
-    ("SPEC-106", "check_vectors.py", "            free = lambda: max(0, bal - unf * int(v[\"at_claim\"]))", "            free = lambda: bal"),
-    ("SPEC-107", "check_vectors.py", "        eq(int(v[\"vb_out\"]) == int(v[\"at_claim\"]), v[\"valid\"], \"funded note withdrawal\")",
-     "        eq(int(v[\"vb_out\"]) >= 100_000_000_000, v[\"valid\"], \"funded note withdrawal\")"),
     ("SPEC-108", "check_bundle.py", "        eq(max([b for b in range(9) if (1 << b) * f * r <= P], default=0), v[\"width\"], \"package bucket width\")",
      "        eq(8, v[\"width\"], \"package bucket width\")"),
     # SPEC-109's revert (the proof-count check taken out) retired at 0.4.9: no tree within the shape
@@ -65,17 +64,6 @@ REVERTS = [
      "need(int.from_bytes(lo, \"little\") < int.from_bytes(t, \"little\") < int.from_bytes(hi, \"little\"), f\"C11.{i}\")"),
     ("SPEC-112b", "check_statement.py", "reg_root(H(0x73, lo + hi),", "reg_root(H(0x73, lo[::-1] + hi[::-1]),"),
     # 0.3.4: each fix of the models' findings K-2, O-3, I-2 and I-3, and SPEC-131, put back.
-    ("K-2", "check_vectors.py", "b0 = VC if v[\"rule\"] == \"0.3.4\" else 0", "b0 = 0"),
-    ("O-3a", "check_vectors.py", "b = sum(KK(w)[1] for w in W(E + 1)) + sum(", "b = sum(KK(w)[1] for w in W(E)) + sum("),
-    ("O-3b", "check_vectors.py", "for w in W(Em)) + (100_000_000 if fired else 0)\n        eq(str(b), v[\"bound\"]", "for w in W(Em))\n        eq(str(b), v[\"bound\"]"),
-    ("O-3c", "check_vectors.py", "Em = min(E + 1, Ell + 1) if Ell is not None else a", "Em = min(E, Ell) if Ell is not None else a"),
-    ("I-2a", "check_vectors.py", "left = max(0, min(sum(cl), int(v[\"available\"])) - v[\"lambda\"] * int(v[\"over_claim\"]))",
-     "left = min(max(0, sum(cl) - v[\"lambda\"] * int(v[\"over_claim\"])), int(v[\"available\"]))"),
-    ("I-2b", "check_vectors.py", "left = max(0, min(sum(int(x) for x in v[\"bounty_claims\"]), int(v[\"outside\"]) + R) - v[\"lambda\"] * over)",
-     "left = min(max(0, sum(int(x) for x in v[\"bounty_claims\"]) - v[\"lambda\"] * over), int(v[\"outside\"]) + R)"),
-    ("I-2c", "check_vectors.py", "d = max(0, min(E - now, A) - LAM * O) if cap_first else", "d = min(max(0, E - now - LAM * O), A) if cap_first else"),
-    ("SPEC-131", "check_vectors.py", "O, Ow = max(0, H + VC - Bf), max(0, H - Bf)", "O, Ow = max(0, H - Bf), max(0, H - Bf)"),
-    ("I-3", "check_vectors.py", "D = min(E - n, A + L); binds", "D = E - n; binds"),
     ("SPEC-132a", "check_bundle.py", "LEAF_RESERVE = reserve(LEAF_PROOF_MAX_A, LEAF_PROOF_MAX_B, LEAF_BYTES_RESERVE)",
      "LEAF_RESERVE = 1_150_000"),
     ("SPEC-132b", "check_bundle.py", "    if pmax:                                                                     # W4 since 0.3.4: per system",
@@ -108,10 +96,6 @@ REVERTS = [
     ("SPEC-146e", "check_vectors.py", 'b"YugenTransferV1" + x, 64) for x in (th, alt))', 'b"YugenTransferV1" + x[:32] + bytes(16), 64) for x in (th, alt))'),
     ("SPEC-146f", "check_bundle.py", 'x = pb[0:208] + pb[297:345]', 'x = pb[0:144] + bytes(16) + pb[160:208] + pb[297:345]'),
     ("SPEC-147", "check_bundle.py", "    while ha >= ACTIVATION_HEIGHT and 1 <= h - ha <= 96:", "    while ha >= 0 and 1 <= h - ha <= 96:"),
-    ("SPEC-148a", "check_vectors.py", "rs = F * 20 // 1000; x = F - rs; p = min(x, kfb)", "rs = F * 20 // 1000; x = F - rs; p = x"),
-    ("SPEC-148b", "check_vectors.py", "            x = F - F * 20 // 1000; p = min(x, kfb)\n", "            x = F - F * 20 // 1000; p = x\n"),
-    ("SPEC-148c", "check_vectors.py", "sum(KK(w)[0] - KK(w)[1] + KF(w) for w in W(Em))", "sum(KK(w)[0] - KK(w)[1] for w in W(Em))"),
-    ("SPEC-148d", "check_vectors.py", "x = 1 if kf is None else min(1, (kf if kfb is None else kfb) - Fw)", "x = 1"),
     ("SPEC-150a", "check_statement.py", 'if mode != modes[scheme - 1] + 2 * (scheme - 1): return "P8"', 'if mode != modes[scheme - 1]: return "P8"'),
     ("SPEC-150b", "check_vectors.py", 'bytes([v["scheme"]]) + le(v["group"], 4)), hx(', 'bytes([v["scheme"]])), hx('),
     ("SPEC-151a", "check_vectors.py", 'body = hx(v["ss_m"]) + hx(v["ss_x"]) + hx(v["ct_m"]) +', 'body = hx(v["ss_m"]) + hx(v["ss_x"]) + bytes(len(hx(v["ct_m"]))) +'),
@@ -119,43 +103,14 @@ REVERTS = [
     ("S7-dpf", "check_bundle.py", 'eq([g[:32], g[32:64], g[64] & 1, g[65] & 1]', 'eq([g[:32], g[32:64], g[64], g[65]]'),
     ("S7-eb", "check_bundle.py", "def eb(pb): x = pb[:297] + bytes(7) + pb[297:];", "def eb(pb): x = pb + bytes(7);"),
     # 0.4.1 (SPEC-156 to SPEC-160): each fix of the models' findings against 0.4 put back.
-    ("O-5a", "check_vectors.py", "rs = F * 20 // 1000; x = F - rs; p = min(x, kfb)", "rs = F * 20 // 1000; x = F - rs; p = min(x, Kf)"),
-    ("O-5b", "check_vectors.py", "            x = F - F * 20 // 1000; p = min(x, kfb)\n", "            x = F - F * 20 // 1000; p = min(x, max(0, Kf - paid))\n"),
-    ("O-5c", "check_vectors.py", 'p = min(x, max(0, Kf - Fw)) if v["rule"] == "0.4" else min(x, kfb)', "p = min(x, max(0, Kf - Fw))"),
-    ("O-5d", "check_vectors.py", "if kfb is not None and h != hb: Fw = 0; hb = h", "pass"),
-    ("SPEC-158a", "check_vectors.py", "K = 2_100_000_000_000 * 125 // 1000; Kf = K * 250 // 1000; kfb = Kf // 1152", "K = 2_100_000_000_000 * 125 // 1000; Kf = K * 1000 // 1000; kfb = Kf // 1152"),
-    ("SPEC-158b", "check_vectors.py", "KF = lambda w: KK(w)[0] * 250 // 1000", "KF = lambda w: KK(w)[0] * 1000 // 1000"),
-    ("O-6", "check_vectors.py", "str(kfb * 1152), str(K + Kf)]", "str(kfb * 1152), str(K)]"),
-    ("P-2", "check_vectors.py", 'if v["rule"] == "0.4": cool = end + C; miners_set = False', "cool = end + C; miners_set = False"),
     ("A-1a", "check_vectors.py", 'eq(v["anchor_window"] + min(v["reorg_depth"], 99) - 1, v["honest_blocks"]', 'eq(v["anchor_window"] - 1, v["honest_blocks"]'),
     ("A-1b", "check_vectors.py", 'eq(v["anchor_window"] + min(v["reorg_depth"], 99) - 1, v["honest_blocks"]', 'eq(v["anchor_window"] + v["reorg_depth"] - 1, v["honest_blocks"]'),
     ("A-2", "check_vectors.py", 'd = not v["on_chain"] and (exp or (v["chain_block_hash_at_anchor"] is not None and v["chain_block_hash_at_anchor"] != v["committed_block_hash"]))',
      'd = not v["on_chain"] and not v["mempool_holds_it"]'),
     # 0.4.2 (SPEC-163 to SPEC-167)
-    ("R-1a", "check_vectors.py", 'elif cb != br: r = "Invalid(Branch)"', 'elif False: r = "Invalid(Branch)"'),
-    ("R-1b", "check_vectors.py", 'if rule == "0.4.2": br = st["new_branch"]', 'pass'),
-    ("SPEC-163", "check_vectors.py", 'if st["clear"][i]: x = s_ in fired; fired.discard(s_); standing.discard(s_); cleared[s_] = h',
-     'if st["clear"][i]: x = s_ in fired; standing.discard(s_); cleared[s_] = h'),
-    ("SPEC-163b", "check_vectors.py", 'standing.discard(op[-1]); fired.discard(op[-1]); r = "ok"', 'standing.discard(op[-1]); r = "ok"'),
-    ("SPEC-164a", "check_vectors.py", 'elif op == "rearm": unf += 1; f_ = max(0, unf * bac - bal); bal += f_; r = str(f_)', 'elif op == "rearm": f_ = 0; r = str(f_)'),
-    ("SPEC-164b", "check_vectors.py", 'elif op == "rearm": unf += 1; f_ = max(0, unf * bac - bal); bal += f_; r = str(f_)', 'elif op == "rearm": unf += 1; f_ = 0; r = str(f_)'),
     ("A-3", "check_vectors.py", 'rs = not v["on_chain"] and not d and not v["mempool_holds_it"] and v["chain_block_hash_at_anchor"] == v["committed_block_hash"]', 'rs = False'),
     ("SPEC-165", "check_vectors.py", 'len(ds) > 0 and all(ds), any(ds)]', 'len(ds) > 0 and any(ds), any(ds)]'),
-    ("SPEC-167a", "check_vectors.py", 'rs = F * 20 // 1000; x = F - rs; p = min(x, kfb); b0 = p; e = min(x - p, af, K - g0); p += e;',
-     'rs = F * 20 // 1000; x = F - rs; p = min(x, kfb); b0 = p; e = 0; p += e;'),
-    ("SPEC-167b", "check_vectors.py", 'rs = F * 20 // 1000; x = F - rs; p = min(x, kfb); b0 = p; e = min(x - p, af, K - g0); p += e;',
-     'rs = F * 20 // 1000; x = F - rs; p = min(x, kfb); b0 = p; e = min(x - p, af); p += e;'),
-    ("SPEC-167c", "check_vectors.py", 'e = min(x - p, af, K - g); g += e; p += e', 'e = min(x - p, af, K - g); p += e'),
-    ("SPEC-167d", "check_vectors.py", 'F = 4_345 * 100_000 * v["fill_percent"] // 100; x = F - F * 20 // 1000; p = min(x, kfb) + min(x - min(x, kfb), af, K)',
-     'F = 4_345 * 100_000 * v["fill_percent"] // 100; x = F - F * 20 // 1000; p = min(x, kfb)'),
-    ("SPEC-167e", "check_vectors.py", 'af = K * 500 // 1000 // 1152; g0 = int(v["g_before"])', 'af = K * 1000 // 1000 // 1152; g0 = int(v["g_before"])'),
-    ("SPEC-167f", "check_vectors.py", 'x = st["income"]; b_ = min(x, kb_); e = min(x - b_, af_, K_ - g); g += e',
-     'x = st["income"]; b_ = min(x, kb_); e = min(x - b_, af_, K_ - g)'),
-    ("SPEC-170", "check_vectors.py", 'trig = lambda h, own, ex: sum(cnt[x] - (0 if ex else exc[x])', 'trig = lambda h, own, ex: sum(cnt[x] - 0'),
-    ("SPEC-171a", "check_vectors.py", 'b = B0 - sum(deb[:h]); t = trig(h, 0, False); t42', 'b = B0 - sum(deb[:h]); t = trig(h, 1, False); t42'),
-    ("SPEC-171b", "check_vectors.py", '            h = o["h"]; b = B0 - sum(deb[:h])', '            h = o.get("queued_at", o["h"]); b = B0 - sum(deb[:h])'),
     ("SPEC-173", "check_vectors.py", '[[n for n in nfs if all(dr(t) for t in v["made"] if t["nf_1"] == n)]', '[[n for n in nfs if all(dr(t) for t in v["made"])]'),
-    ("SPEC-174", "check_vectors.py", 'if rule == "0.4.2": br = st["new_branch"]', 'if rule != "release-rule-not-followed": br = st["new_branch"]'),
     ("SPEC-176a", "check_vectors.py", 'eq(PRF(0x33, k, a + NJ(nf1, j))[:6], hx(p["itag"]), "request itag")', 'eq(PRF(0x33, k, a)[:6], hx(p["itag"]), "request itag")'),
     ("SPEC-176b", "check_bundle.py", 'if e[:6] == PRF(0x33, rk, a + e[6:])[:6]:', 'if e[:6] == PRF(0x33, rk, a)[:6]:'),
     ("SPEC-177", "check_bundle.py", '[u[:c] + ["cover"] * (c - len(u[:c])), u[c:]]', '[u[:c], u[c:]]'),
@@ -197,9 +152,7 @@ REVERTS = [
     ("SPEC-202e", "check_bundle.py", "return H(0x83, HV(0x82, script) + le(0, 2)) if script else bytes(32)", "return H(0x83, HV(0x82, script) + le(0, 2))"),
     ("SPEC-203", "check_bundle.py", "    if not template_ok(sc): raise Reject(\"HostScript\")", "    pass"),
     ("SPEC-204a", "check_bundle.py", "for i, (o, r) in enumerate(zip(outputs[len(outputs) - len(run):], run)):", "for i, (o, r) in enumerate(zip(outputs[:len(run)], run)):"),
-    ("SPEC-204b", "check_bundle.py", "    run = [[o[0].hex(), str(y)] for o, y in zip(owed, vals) if y > 0]", "    run = [[o[0].hex(), str(y)] for o, y in zip(owed, vals)]"),
     ("SPEC-204c", "check_bundle.py", "            if not r[\"script\"] or r[\"pay\"] == 0: continue", "            if not r[\"script\"]: continue"),
-    ("SPEC-205", "check_bundle.py", "        if y > 0: cbw[o[2]] += 9 + len(o[0])", "        cbw[o[2]] += 9 + len(o[0])"),
     # Since 0.5.1 (SPEC-207 to SPEC-211): pay per proof misread.
     ("SPEC-207a", "check_bundle.py", "[dec_record(r) for _ in range(3 if count <= 2 else 4)]", "[dec_record(r) for _ in range(4)]"),
     ("SPEC-207b", "check_bundle.py", "[dec_record(r) for _ in range(3 if count <= 2 else 4)]", "[dec_record(r) for _ in range(3 if count <= 3 else 4)]"),
@@ -231,6 +184,59 @@ REVERTS = [
     ("0.5.4e", "check_bundle.py", 'if v > MAX_MONEY or tot > MAX_MONEY: raise Reject("Vout")', 'if v > MAX_MONEY: raise Reject("Vout")'),
     ("0.5.4f", "check_bundle.py", "sc[33] in (0x51, 0x52) and sc[34] == 0xc2))\n        eq(ok_", "sc[33] in (0x51, 0x52) and sc[34] == 0xc2) or (len(sc) == 23 and sc[:2] == b\"\\xa9\\x14\" and sc[22] == 0x87))\n        eq(ok_"),
     ("0.5.4g", "check_bundle.py", 'outs.append({"transfer": i, "index": len(outs),', 'outs.append({"transfer": i, "index": sum(1 for o in outs if o["transfer"] == i),'),
+    # 0.6.0 (free movement; SPEC-219, SPEC-220, SPEC-226 to SPEC-231, SPEC-233): the reverts of the
+    # withdrawn rules are gone with their vectors.
+    ("SPEC-226a", "check_bundle.py", "        skip = None\n        if t[\"nf_1\"] in nfs",
+     "        if vout_ > cap // 8: return f\"AboveWindowCap({i})\"\n        skip = None\n        if t[\"nf_1\"] in nfs"),
+    ("SPEC-226b", "check_bundle.py", "utx[(b[\"txid\"], first + j)] = (val, h, h,", "utx[(b[\"txid\"], first + j)] = (val, h + (1152 if vout_ else 0), h,"),
+    ("SPEC-227a", "check_vectors.py", "    return (len(sched) > 0 and sched[0][0] == 0\n", "    return (len(sched) > 0\n"),
+    ("SPEC-227b", "check_vectors.py", "all(sched[i][0] < sched[i + 1][0] for i in range(len(sched) - 1))", "all(sched[i][0] <= sched[i + 1][0] for i in range(len(sched) - 1))"),
+    ("SPEC-227c", "check_vectors.py", "            and all(sched[i][1] <= sched[i + 1][1] for i in range(len(sched) - 1))\n", ""),
+    ("SPEC-227d", "check_vectors.py", "            and all(0 <= c <= MAX_MONEY for _, c in sched))", "            )"),
+    ("SPEC-227e", "check_vectors.py", "    return [c for hh, c in sched if hh <= h][-1]", "    return [c for hh, c in sched if hh < h or hh == 0][-1]"),
+    ("SPEC-227f", "check_vectors.py", "    return [c for hh, c in sched if hh <= h][-1]", "    return [c for hh, c in sched if hh <= h][0]"),
+    ("SPEC-227g", "check_vectors.py", "        if vb < 0 and t[\"leaf\"] and after > cap:\n", "        if False:\n"),
+    ("SPEC-227h", "check_vectors.py", "        if vb < 0 and not t[\"leaf\"] and after > cap:  ", "        if False:  "),
+    ("SPEC-227i", "check_vectors.py", "        if vb < 0 and t[\"leaf\"] and after > cap:\n", "        if t[\"leaf\"] and after > cap:\n"),
+    ("SPEC-227j", "check_vectors.py", "        if vb < 0 and not t[\"leaf\"] and after > cap:  ", "        if vb < 0 and after > cap:  "),
+    ("SPEC-227k", "check_bundle.py", "        if skip is None and vin_ > 0 and not leaf and after > cap: skip = \"SkipCap\"", "        pass"),
+    ("SPEC-227l", "check_bundle.py", "        if vin_ > 0 and leaf and after > cap: return \"Leaf(SkipCap)\"", "        pass"),
+    ("SPEC-228a", "check_vectors.py", "        if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY):", "        if not (0 <= after) or not (-MAX_MONEY <= D + d <= MAX_MONEY):"),
+    ("SPEC-228b", "check_vectors.py", "        if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY):", "        if not (after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY):"),
+    ("SPEC-228c", "check_bundle.py", "        if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY): return f\"Turnstile({i})\"", "        pass"),
+    ("SPEC-228d", "check_bundle.py", "        st = r[\"pool_after\"]; D = r[\"D\"];", "        st = r[\"pool_after\"]; D = 0;"),
+    ("SPEC-230a", "check_bundle.py", "    vals = [o[1] for o in owed]  ", "    vals = [o[1] * 980 // 1000 for o in owed]  "),
+    ("SPEC-230b", "check_vectors.py", "str(F - sum(o[1] for o in owed)), [[o[0].hex(), str(o[1])] for o in owed]],", "str(F - F * 20 // 1000 - sum(o[1] for o in owed)), [[o[0].hex(), str(o[1])] for o in owed]],"),
+    ("SPEC-233", "check_bundle.py", "            verd.append(skip); fees.append(None); skipped += fee; continue", "            verd.append(skip); fees.append(None); continue"),
+    ("SPEC-219", "check_bundle.py", "        if vin_ == 0 and sum(outs) != vout_: return \"Malformed\"", "        pass"),
+    ("SPEC-220", "check_bundle.py", "            if sum(c[0] for c in coins) != vin_ + sum(outs): return f\"DepositBalance({i})\"", "            pass"),
+    # SPEC-234 (rule B1b, a bundle mined once): the window one block short and one block long, the
+    # window's last block left out, each clause dropped, "earlier" read as "any other", the bundle
+    # flag ignored, and clause (a) read over earlier bundles only.
+    ("SPEC-234a", "check_bundle.py", "if h - W_ONCE <= e[\"height\"]", "if h - W_ONCE + 1 <= e[\"height\"]"),
+    ("SPEC-234b", "check_bundle.py", "if h - W_ONCE <= e[\"height\"]", "if h - W_ONCE - 1 <= e[\"height\"]"),
+    ("SPEC-234c", "check_bundle.py", "e[\"height\"] <= h - 1 for", "e[\"height\"] <= h - 2 for"),
+    ("SPEC-234d", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(tx[\"txid\"] in near)"),
+    ("SPEC-234e", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(tx[\"txid\"] in seen)"),
+    ("SPEC-234f", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(sum(x[\"txid\"] == tx[\"txid\"] for x in v[\"block\"]) > 1 or tx[\"txid\"] in near)"),
+    ("SPEC-234g", "check_bundle.py", "if tx[\"bundle\"] and (tx", "if (tx"),
+    ("SPEC-234h", "check_bundle.py", "            seen.append(tx[\"txid\"])", "            seen.append(tx[\"txid\"] if tx[\"bundle\"] else None)"),
+    # The Merkle-mutation guard before B1b (0.6.0 text correction, no new rule): the guard dropped,
+    # narrowed to the last pair of an even level (ycashd tests every pair), and B1b's verdict taken first.
+    ("SPEC-234i", "check_bundle.py", "mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))", "mut |= False"),
+    ("SPEC-234j", "check_bundle.py", "mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))", "mut |= n % 2 == 0 and lv[n - 2] == lv[n - 1]"),
+    ("SPEC-234k", "check_bundle.py", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut else", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut and bad is None else"),
+    # SPEC-235 (S2 and B6's coin rule as ycashd decides them): unspendable outputs created, the
+    # OP_RETURN test or the size bound dropped or off by one, the coinbase or same-block clause
+    # dropped, the coin rule dropped or read before the skips.
+    ("SPEC-235a", "check_bundle.py", "            if scripts and unspendable(scripts[j]): continue", "            pass"),
+    ("SPEC-235b", "check_bundle.py", "return script[:1] == b\"\\x6a\" or len(script) > 10_000", "return len(script) > 10_000"),
+    ("SPEC-235c", "check_bundle.py", "return script[:1] == b\"\\x6a\" or len(script) > 10_000", "return script[:1] == b\"\\x6a\""),
+    ("SPEC-235d", "check_bundle.py", "return script[:1] == b\"\\x6a\" or len(script) > 10_000", "return script[:1] == b\"\\x6a\" or len(script) >= 10_000"),
+    ("SPEC-235e", "check_bundle.py", "any(c[3] or (c[2] is not None and c[2] >= h) for c in coins)", "any((c[2] is not None and c[2] >= h) for c in coins)"),
+    ("SPEC-235f", "check_bundle.py", "any(c[3] or (c[2] is not None and c[2] >= h) for c in coins)", "any(c[3] for c in coins)"),
+    ("SPEC-235g", "check_bundle.py", "            if not leaf and not all(c[4] for c in coins): return f\"DepositCoin({i})\"", "            pass"),
+    ("SPEC-235h", "check_bundle.py", "        if skip is None and vin_ > 0 and not leaf and after > cap: skip = \"SkipCap\" ", "        if skip is None and vin_ > 0 and not leaf and not all(c[4] for c in coins): return f\"DepositCoin({i})\"\n        if skip is None and vin_ > 0 and not leaf and after > cap: skip = \"SkipCap\" "),
 ]
 
 

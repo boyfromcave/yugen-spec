@@ -2,7 +2,7 @@
 //! and `bundle_rules.json` (§15.6, §16; since 0.3.1 the block sequences of
 //! §13.3.2, §13.3.5 and §13.3.8).
 
-use crate::block::{connect_block, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
+use crate::block::{block_shape, bundle_once, connect_block, merkle_mutated_every_pair, merkle_root_mutated, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
 use crate::bundle::*;
 use crate::hash::{hx, B32};
 use crate::params::*;
@@ -529,7 +529,7 @@ fn op(tag: u32, index: u32) -> Outpoint {
 }
 
 fn tv(a: u32, b: u32, class: u8) -> TView {
-    TView { nf: [b32("rule-nf", a), b32("rule-nf", b)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![] }
+    TView { nf: [b32("rule-nf", a), b32("rule-nf", b)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] }
 }
 fn wd(a: u32, b: u32, outs: &[u64]) -> TView {
     TView { vb_out: outs.iter().sum(), vout: outs.to_vec(), ..tv(a, b, 0) }
@@ -540,17 +540,37 @@ fn dep(a: u32, b: u32, vb_in: u64, ins: &[(u32, u32, bool)], change: &[u64]) -> 
 
 fn pool_json(p: &Pool) -> Value {
     json!({"nullifiers": p.nullifiers.iter().map(|x| hx(x)).collect::<Vec<_>>(), "commitments": p.commitments.to_string(), "balance": p.balance.to_string(),
-        "utxos": p.utxos.iter().map(|(o, u)| json!({"txid": hx(&o.txid), "index": o.index, "value": u.value.to_string(), "spendable_from": u.spendable_from})).collect::<Vec<_>>(),
-        "gross": p.gross.to_string(), "immediate": p.immediate.to_string(),
-        "queue": p.queue.iter().map(|(t, idx, a)| json!({"txid": hx(t), "outputs": idx, "amount": a.to_string()})).collect::<Vec<_>>(),
-        "paused": p.paused, "frozen": p.frozen, "bundle_halt": p.bundle_halt})
+        "utxos": p.utxos.iter().map(|(o, u)| utxo_json(o, u)).collect::<Vec<_>>()})
+}
+
+/// A coin; since SPEC-235 `height` (a coin the model created), `coinbase` (when
+/// true) and `deposit_ok` (when false) are written only when they say something.
+fn utxo_json(o: &Outpoint, u: &Utxo) -> Value {
+    let mut v = json!({"txid": hx(&o.txid), "index": o.index, "value": u.value.to_string(), "spendable_from": u.spendable_from});
+    if let Some(x) = u.height {
+        v["height"] = json!(x);
+    }
+    if u.coinbase {
+        v["coinbase"] = json!(true);
+    }
+    if !u.deposit_ok {
+        v["deposit_ok"] = json!(false);
+    }
+    v
 }
 
 fn view_json(b: &BView) -> Value {
-    json!({"txid": hx(&b.txid), "tree": tree_json(&b.tree),
+    let mut v = json!({"txid": hx(&b.txid), "tree": tree_json(&b.tree),
         "transfers": b.transfers.iter().map(|t| json!({"nf_1": hx(&t.nf[0]), "nf_2": hx(&t.nf[1]), "fee": t.fee.to_string(), "class_fee": t.class_fee.to_string(), "vb_in": t.vb_in.to_string(), "vb_out": t.vb_out.to_string(),
             "vin": t.vin.iter().map(|x| json!({"txid": hx(&x.prevout.txid), "index": x.prevout.index, "sig_ok": x.sig_ok})).collect::<Vec<_>>(),
-            "vout": t.vout.iter().map(|v| v.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+            "vout": t.vout.iter().map(|v| v.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>()});
+    // Since SPEC-235: a transfer's `vout_scripts`, written only when the model has them.
+    for (i, t) in b.transfers.iter().enumerate() {
+        if !t.vout_scripts.is_empty() {
+            v["transfers"][i]["vout_scripts"] = json!(t.vout_scripts.iter().map(|x| hx(x)).collect::<Vec<_>>());
+        }
+    }
+    v
 }
 
 /// Every record of a bundle in preorder (§13.3.3 since 0.5.0).
@@ -559,15 +579,15 @@ pub fn records_json(p: &crate::safety::BundlePay) -> Value {
 }
 
 pub fn rule_env() -> Env {
-    Env { h: 5_000, cap: 1_000_000_000_000, k: 125_000_000_000, ks: 31_250_000_000, maturity: EXIT_MATURITY }
+    Env { h: 5_000, cap: 1_000_000_000_000 }
 }
 
 pub fn rule_pool() -> Pool {
     let mut p = Pool { commitments: 40, balance: 500_000_000_000, ..Pool::default() };
     p.nullifiers.insert(b32("rule-nf", 100));
     p.nullifiers.insert(b32("rule-nf", 101));
-    for (t, i, v, from) in [(1u32, 0u32, 3_000_000_000u64, 0u32), (1, 1, 2_000_000_000, 0), (2, 0, 5_000_000_000, 5_001), (3, 0, 700_000_000_000, 0), (4, 2, 1_000_000_000, u32::MAX)] {
-        p.utxos.insert(op(t, i), Utxo { value: v, spendable_from: from });
+    for (t, i, v, from) in [(1u32, 0u32, 3_000_000_000u64, 0u32), (1, 1, 2_000_000_000, 0), (2, 0, 5_000_000_000, 5_001), (3, 0, 700_000_000_000, 0)] {
+        p.utxos.insert(op(t, i), Utxo::plain(v, from));
     }
     p
 }
@@ -578,11 +598,7 @@ enum Step {
 }
 
 fn chain_json(c: &Chain) -> Value {
-    let mut v = pool_json(&c.pool);
-    v["window"] = json!(c.window);
-    v["created"] = json!(c.created.iter().map(|(o, h)| json!([hx(&o.txid), o.index, h])).collect::<Vec<_>>());
-    v["claims"] = json!(c.claims.iter().map(|(a, h)| json!([a.to_string(), h])).collect::<Vec<_>>());
-    v
+    pool_json(&c.pool)
 }
 
 fn item_json(i: &Item) -> Value {
@@ -592,59 +608,136 @@ fn item_json(i: &Item) -> Value {
             json!({"leaf": {"txid": b["txid"], "transfer": b["transfers"][0]}})
         }
         Item::Bundle(b) => json!({"bundle": view_json(b)}),
-        Item::Release { txid, amount } => json!({"release": {"txid": hx(txid), "amount": amount.to_string()}}),
-        Item::Freeze => json!("freeze"),
     }
 }
 
-/// Block environments over windows 4 and 5 of a chain with `K` = 125 YEC, `Ks` = 31.25 YEC.
+/// A block at height `h` under the rule environment's cap (10,000 YEC).
 fn benv(h: u32) -> BlockEnv {
-    let e = rule_env();
-    BlockEnv { h, window: h / OUTFLOW_WINDOW, cap: e.cap, k: e.k, ks: e.ks, maturity: e.maturity }
+    BlockEnv { h, cap: rule_env().cap }
 }
 
+/// Block sequences since 0.6.0 (free movement): what a block of leaf transfers and
+/// bundles does to the pool with no window, no queue and no freeze.
 fn block_sequences() -> Vec<(&'static str, Chain, Vec<Step>)> {
     use Step::*;
     let g = 1_000_000_000u64;
-    let k = rule_env().k;
-    let start = |gross: u64| Chain { pool: Pool { gross, ..rule_pool() }, window: 5_000 / OUTFLOW_WINDOW, ..Chain::default() };
+    let start = || Chain { pool: rule_pool() };
     let leaf = |n: u32, t: TView| Item::Leaf { txid: b32("block-leaf", n), transfer: t };
-    let rel = |n: u32, a: u64| Item::Release { txid: b32("block-release", n), amount: a };
-    let next = 6 * OUTFLOW_WINDOW + 10; // a height in the next window
+    let lfee = BASE_FEE + LEAF_PROOF_FEE;
+    let lt = |t: TView| TView { fee: lfee, ..t };
+    let bal = rule_pool().balance;
+    let room = rule_env().cap - bal;
+    // After the bundle of the sequence's second block (one applied fee), the withdrawal
+    // that leaves exactly the room a 7,000 YEC leaf deposit needs.
+    let w = 700 * g - room - BASE_FEE - 2 * lfee;
     vec![
-        // B-1: debited once, when applied; serving changes G and starts maturity only.
-        ("queued-withdrawal-is-debited-once", start(k - g), vec![
-            Connect(benv(5_000), vec![leaf(1, wd(1, 2, &[2 * g]))]),
-            Connect(benv(5_001), vec![]),
-            Connect(benv(next), vec![]),
+        // SPEC-226: no per-withdrawal maximum. The whole pool leaves in one leaf, and the
+        // output is spent by a deposit in the next block.
+        ("whole-pool-withdrawn-by-one-leaf-and-spent-next-block", start(), vec![
+            Connect(benv(5_000), vec![leaf(1, lt(wd(1, 2, &[bal - lfee])))]),
+            Connect(benv(5_001), vec![Item::Bundle(BView { txid: b32("block-bundle", 1), tree: sub(1, 0, 0),
+                transfers: vec![TView { vb_in: bal - lfee, vin: vec![InView { prevout: Outpoint { txid: b32("block-leaf", 1), index: 0 }, sig_ok: true }], ..tv(3, 4, 0) }] })]),
         ]),
-        // B-2: voided outputs and queue entries are credited back to B.
-        ("voiding-credits-the-pool", start(k - 20 * g), vec![
-            Connect(benv(5_000), vec![leaf(1, wd(1, 2, &[g / 2])), leaf(2, wd(3, 4, &[15 * g])), leaf(3, wd(5, 6, &[2 * g, 3 * g]))]),
-            Connect(benv(5_001), vec![Item::Freeze]),
+        // A bundled withdrawal of any amount the pool holds is applied (to 0.5.5 one above K failed its bundle).
+        ("bundled-withdrawal-of-any-amount-is-applied", start(), vec![
+            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 2), tree: sub(2, 0, 0), transfers: vec![tv(1, 2, 0), wd(3, 4, &[400 * g, 99 * g])] })]),
+            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 3), tree: sub(2, 0, 0), transfers: vec![tv(5, 6, 0), wd(7, 8, &[g / 2])] })]),
         ]),
-        // B-3: a block without a bundle restores G, I and the window on disconnect.
-        ("window-totals-restored-on-disconnect", start(0), vec![
-            Connect(benv(5_000), vec![leaf(1, wd(1, 2, &[g / 2]))]),
-            Connect(benv(next), vec![leaf(2, wd(3, 4, &[g]))]),
+        // One zatoshi more than the pool holds: the turnstile, in a leaf and in a bundle.
+        ("withdrawal-above-the-balance-is-invalid", start(), vec![
+            Connect(benv(5_000), vec![leaf(2, lt(wd(1, 2, &[bal - lfee + 1])))]),
+            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 4), tree: sub(2, 0, 0), transfers: vec![tv(1, 2, 0), wd(3, 4, &[bal - 2 * BASE_FEE + 1])] })]),
+            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 5), tree: sub(2, 0, 0), transfers: vec![tv(1, 2, 0), wd(3, 4, &[bal - 2 * BASE_FEE])] })]),
+        ]),
+        // The exact state restored by every disconnect: B, the nullifiers, the tree length, the outputs.
+        ("state-restored-on-disconnect", start(), vec![
+            Connect(benv(5_000), vec![leaf(3, lt(wd(1, 2, &[g / 2])))]),
+            Connect(benv(5_001), vec![leaf(4, lt(wd(3, 4, &[g]))), Item::Bundle(BView { txid: b32("block-bundle", 6), tree: sub(1, 0, 0), transfers: vec![dep(5, 6, 4 * g, &[(1, 0, true), (1, 1, true)], &[g])] })]),
             Disconnect,
             Disconnect,
-            Connect(benv(5_000), vec![leaf(3, wd(5, 6, &[g / 4]))]),
+            Connect(benv(5_000), vec![leaf(5, lt(wd(5, 6, &[g / 4])))]),
         ]),
-        // B-4: above K is invalid, in a leaf and in a bundle; at K it is valid.
-        ("withdrawal-above-the-window-cap-is-invalid", start(0), vec![
-            Connect(benv(5_000), vec![leaf(1, TView { vb_out: k + 1, vout: vec![k + 1], ..tv(1, 2, 0) })]),
-            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 1), tree: sub(2, 0, 0), transfers: vec![tv(1, 2, 0), TView { vb_out: k + 1, vout: vec![k + 1], ..tv(3, 4, 0) }] })]),
-            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 2), tree: sub(2, 0, 0), transfers: vec![tv(100, 1, 0), TView { vb_out: k + 1, vout: vec![k + 1], ..tv(3, 4, 0) }] })]),
-            Connect(benv(5_000), vec![leaf(2, TView { vb_out: k, vout: vec![k], ..tv(1, 2, 0) })]),
-            Connect(benv(5_001), vec![rel(1, k + 1)]),
+        // The cap reads the balance as the block's earlier transfers left it (B_0 - D): a
+        // leaf deposit past the cap is invalid, a bundled one is skipped, and a withdrawal
+        // earlier in the block makes room.
+        ("cap-and-the-running-debit", start(), vec![
+            Connect(benv(5_000), vec![leaf(6, lt(TView { vb_in: 700 * g, vin: vec![InView { prevout: op(3, 0), sig_ok: true }], vout: vec![], ..tv(1, 2, 0) }))]),
+            Connect(benv(5_000), vec![Item::Bundle(BView { txid: b32("block-bundle", 7), tree: sub(2, 0, 0), transfers: vec![dep(1, 2, 700 * g, &[(3, 0, true)], &[]), tv(3, 4, 0)] })]),
+            Connect(benv(5_000), vec![leaf(7, lt(wd(5, 6, &[w - 1]))), leaf(8, lt(TView { vb_in: 700 * g, vin: vec![InView { prevout: op(3, 0), sig_ok: true }], vout: vec![], ..tv(7, 8, 0) }))]),
+            Connect(benv(5_000), vec![leaf(9, lt(wd(5, 6, &[w]))), leaf(10, lt(TView { vb_in: 700 * g, vin: vec![InView { prevout: op(3, 0), sig_ok: true }], vout: vec![], ..tv(7, 8, 0) }))]),
         ]),
-        // O-1: a released exit claim is classified as a withdrawal and may be queued.
-        ("released-exit-claim-is-a-withdrawal", start(k - 20 * g), vec![
-            Connect(benv(5_000), vec![rel(1, g / 2), rel(2, 15 * g), rel(3, 5 * g)]),
-            Connect(benv(next), vec![]),
-            Connect(benv(next + 1), vec![Item::Freeze]),
-        ]),
+    ]
+}
+
+/// §7.9 rules 1b and 1c (SPEC-219, SPEC-220) as the model sees a leaf transfer.
+fn leaf_cases() -> Vec<(&'static str, TView)> {
+    let g = 1_000_000_000u64;
+    let lfee = BASE_FEE + LEAF_PROOF_FEE;
+    let lt = |t: TView| TView { fee: lfee, ..t };
+    vec![
+        ("withdrawal-outputs-sum-to-the-value-balance", lt(wd(1, 2, &[2 * g, g]))),
+        ("withdrawal-outputs-one-zatoshi-short", lt(TView { vb_out: 3 * g, vout: vec![2 * g, g - 1], ..tv(1, 2, 0) })),
+        ("withdrawal-outputs-one-zatoshi-over", lt(TView { vb_out: 3 * g, vout: vec![2 * g, g + 1], ..tv(1, 2, 0) })),
+        ("withdrawal-without-an-output", lt(TView { vb_out: 3 * g, vout: vec![], ..tv(1, 2, 0) })),
+        ("withdrawal-with-a-transparent-input", lt(TView { vb_out: 3 * g, vin: vec![InView { prevout: op(1, 0), sig_ok: true }], vout: vec![3 * g], ..tv(1, 2, 0) })),
+        ("transfer-without-value-balance-has-no-output", lt(TView { vout: vec![1], ..tv(1, 2, 0) })),
+        ("deposit-inputs-are-outputs-plus-the-deposit", lt(dep(1, 2, 4 * g, &[(1, 0, true), (1, 1, true)], &[g]))),
+        ("deposit-change-one-zatoshi-short", lt(dep(1, 2, 4 * g, &[(1, 0, true), (1, 1, true)], &[g - 1]))),
+        ("deposit-change-one-zatoshi-over", lt(dep(1, 2, 4 * g, &[(1, 0, true), (1, 1, true)], &[g + 1]))),
+        ("deposit-below-the-fee-cannot-take-the-difference", lt(TView { vb_in: 1, vin: vec![InView { prevout: op(1, 0), sig_ok: true }], vout: vec![3 * g + lfee - 1], ..tv(1, 2, 0) })),
+        ("deposit-below-the-fee-pays-its-fee-from-the-pool", lt(dep(1, 2, 1, &[(1, 0, true)], &[3 * g - 1]))),
+        ("deposit-of-a-spent-nullifier-is-invalid", lt(dep(100, 2, 3 * g, &[(1, 0, true)], &[]))),
+    ]
+}
+
+/// SPEC-235: the cases of §15.6 S2 and B6's coin rule, each `(name, pool, bundle, made_by)`.
+fn s2_cases() -> Vec<(&'static str, Pool, BView, Option<Value>)> {
+    let g = 1_000_000_000u64;
+    let env = rule_env();
+    let p2pkh = |n: u32| [&[0x76u8, 0xa9, 0x14][..], &b32("s2-key", n)[..20], &[0x88, 0xac]].concat();
+    let op_return = vec![0x6a, 0x01, 0x00];
+    let lfee = BASE_FEE + LEAF_PROOF_FEE;
+    let made = |items: Vec<Item>| -> (Pool, Value) {
+        let mut c = Chain { pool: rule_pool() };
+        let be = benv(env.h - 1);
+        connect_block(&mut c, &be, &items).expect("the creating block is valid");
+        (c.pool, json!({"pool": pool_json(&rule_pool()), "env": {"h": be.h, "cap": be.cap.to_string()}, "items": items.iter().map(item_json).collect::<Vec<_>>()}))
+    };
+    let leaf_out = |n: u32, outs: Vec<(u64, Vec<u8>)>| Item::Leaf { txid: b32("s2-leaf", n), transfer: TView {
+        fee: lfee, vb_out: outs.iter().map(|o| o.0).sum(), vout: outs.iter().map(|o| o.0).collect(), vout_scripts: outs.into_iter().map(|o| o.1).collect(), ..tv(60 + 2 * n, 61 + 2 * n, 0) } };
+    let from = |tag: &str, n: u32, i: u32| InView { prevout: Outpoint { txid: b32(tag, n), index: i }, sig_ok: true };
+    let spend = |a: u32, vb_in: u64, ins: Vec<InView>| TView { vb_in, vin: ins, ..tv(a, a + 1, 0) };
+    let bv = |n: u32, t: Vec<TView>| BView { txid: b32("s2-bundle", n), tree: sub(t.len() as u8, 0, 0), transfers: t };
+    // A pool with the coins of the other cases: a P2SH coin, coinbase coins mature and immature,
+    // a coin of the block itself.
+    let coins = |extra: &[(u32, Utxo)]| {
+        let mut p = rule_pool();
+        for (t, u) in extra {
+            p.utxos.insert(op(*t, 0), *u);
+        }
+        p
+    };
+    let p2sh = Utxo { deposit_ok: false, ..Utxo::plain(3 * g, 0) };
+    let p2sh_big = Utxo { deposit_ok: false, ..Utxo::plain(700 * g, 0) };
+    let cb_mature = Utxo { coinbase: true, ..Utxo::plain(3 * g, 4_000) };
+    let cb_immature = Utxo { coinbase: true, ..Utxo::plain(3 * g, env.h + 1) };
+    let same_block = Utxo { height: Some(env.h), ..Utxo::plain(3 * g, env.h) };
+    let (p1, m1) = made(vec![leaf_out(1, vec![(g, op_return.clone()), (g, p2pkh(1))])]);
+    let (p2, m2) = made(vec![leaf_out(2, vec![(g, vec![0x51; MAX_SCRIPT_SIZE + 1]), (g, p2pkh(2))])]);
+    let (p3, m3) = made(vec![leaf_out(3, vec![(g, vec![0x51; MAX_SCRIPT_SIZE]), (g, p2pkh(3))])]);
+    let (p4, m4) = made(vec![Item::Bundle(BView { txid: b32("s2-made-bundle", 4), tree: sub(1, 0, 0), transfers: vec![TView {
+        vb_out: 2 * g, vout: vec![g, g], vout_scripts: vec![op_return.clone(), p2pkh(4)], ..tv(70, 71, 0) }] })]);
+    vec![
+        ("deposit-of-an-op-return-output-is-skipped", p1, bv(1, vec![spend(1, g, vec![from("s2-leaf", 1, 0)]), spend(3, g, vec![from("s2-leaf", 1, 1)])]), Some(m1)),
+        ("deposit-of-an-output-longer-than-10000-bytes-is-skipped", p2, bv(2, vec![spend(1, g, vec![from("s2-leaf", 2, 0)]), spend(3, g, vec![from("s2-leaf", 2, 1)])]), Some(m2)),
+        ("deposit-of-a-10000-byte-output-is-a-coin-of-another-kind-invalid", p3, bv(3, vec![spend(3, g, vec![from("s2-leaf", 3, 1)]), spend(1, g, vec![from("s2-leaf", 3, 0)])]), Some(m3)),
+        ("deposit-of-an-op-return-record-output-of-an-earlier-bundle-is-skipped", p4, bv(4, vec![spend(1, g, vec![from("s2-made-bundle", 4, 0)]), spend(3, g, vec![from("s2-made-bundle", 4, 1)])]), Some(m4)),
+        ("deposit-of-a-p2sh-coin-is-invalid", coins(&[(6, p2sh)]), bv(5, vec![tv(3, 4, 0), spend(1, 3 * g, vec![InView { prevout: op(6, 0), sig_ok: true }])]), None),
+        ("p2sh-deposit-skipped-by-the-cap-is-a-skip", coins(&[(7, p2sh_big)]), bv(6, vec![spend(1, 700 * g, vec![InView { prevout: op(7, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("p2sh-deposit-skipped-by-a-spent-nullifier-is-a-skip", coins(&[(6, p2sh)]), bv(7, vec![TView { vb_in: 3 * g, vin: vec![InView { prevout: op(6, 0), sig_ok: true }], ..tv(100, 2, 0) }, tv(3, 4, 0)]), None),
+        ("deposit-of-a-mature-coinbase-coin-is-skipped", coins(&[(8, cb_mature)]), bv(8, vec![spend(1, 3 * g, vec![InView { prevout: op(8, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("deposit-of-an-immature-coinbase-coin-is-skipped", coins(&[(9, cb_immature)]), bv(9, vec![spend(1, 3 * g, vec![InView { prevout: op(9, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
+        ("deposit-of-a-coin-of-the-same-block-is-skipped", coins(&[(10, same_block)]), bv(10, vec![spend(1, 3 * g, vec![InView { prevout: op(10, 0), sig_ok: true }]), tv(3, 4, 0)]), None),
     ]
 }
 
@@ -659,10 +752,6 @@ pub fn v_bundle_rules() -> Value {
     };
     let g = 1_000_000_000u64; // 10 YEC
     let base = rule_pool;
-    let halted = || Pool { bundle_halt: true, ..rule_pool() };
-    let paused = || Pool { paused: true, ..rule_pool() };
-    let frozen = || Pool { frozen: true, ..rule_pool() };
-    let tight = || Pool { gross: 125_000_000_000 - 3 * g, immediate: 31_250_000_000 - g, ..rule_pool() };
     let poor = || Pool { balance: 150_000, ..rule_pool() };
     let cases: Vec<(&str, Pool, BView)> = vec![
         ("all-applied", base(), b(1, &[(2, 500), (1, 250)], vec![tv(1, 2, 0), tv(3, 4, 1), tv(5, 6, 3)])),
@@ -673,25 +762,23 @@ pub fn v_bundle_rules() -> Value {
         ("deposit-applied-with-change", base(), b(6, &[(1, 0)], vec![dep(1, 2, 4 * g, &[(1, 0, true), (1, 1, true)], &[g])])),
         ("deposit-input-missing-is-skipped", base(), b(7, &[(2, 0)], vec![dep(1, 2, 3 * g, &[(9, 0, true)], &[]), tv(3, 4, 0)])),
         ("deposit-input-not-yet-spendable-is-skipped", base(), b(8, &[(2, 0)], vec![dep(1, 2, 5 * g, &[(2, 0, true)], &[]), tv(3, 4, 0)])),
-        ("deposit-input-locked-in-the-queue-is-skipped", base(), b(9, &[(2, 0)], vec![dep(1, 2, g, &[(4, 2, true)], &[]), tv(3, 4, 0)])),
         ("two-deposits-of-one-input-second-skipped", base(), b(10, &[(2, 10)], vec![dep(1, 2, 3 * g, &[(1, 0, true)], &[]), dep(3, 4, 3 * g, &[(1, 0, true)], &[])])),
         ("deposit-above-the-value-cap-is-skipped", base(), b(11, &[(2, 10)], vec![dep(1, 2, 700 * g, &[(3, 0, true)], &[]), tv(3, 4, 0)])),
         ("deposit-skipped-by-nullifier-keeps-its-input", base(), b(12, &[(2, 10)], vec![dep(100, 2, 3 * g, &[(1, 0, true)], &[]), tv(3, 4, 0)])),
         ("bad-signature-behind-a-skip-is-not-evaluated", base(), b(13, &[(2, 10)], vec![dep(100, 2, 3 * g, &[(1, 0, false)], &[]), tv(3, 4, 0)])),
-        ("withdrawals-immediate-maturing-queued", tight(), b(14, &[(4, 500)], vec![wd(1, 2, &[g]), wd(3, 4, &[g / 2, g / 2]), wd(5, 6, &[2 * g]), wd(7, 8, &[g, g, g])])),
-        ("large-withdrawal-matures", base(), b(15, &[(1, 0)], vec![wd(1, 2, &[SMALL_WITHDRAWAL_MAX + 1])])),
+        ("withdrawals-of-every-size-are-applied", base(), b(14, &[(4, 500)], vec![wd(1, 2, &[g]), wd(3, 4, &[g / 2, g / 2]), wd(5, 6, &[2 * g]), wd(7, 8, &[g, g, g])])),
+        ("large-withdrawal-is-spendable-at-once", base(), b(15, &[(1, 0)], vec![wd(1, 2, &[400 * g])])),
+        ("deposit-above-the-cap-then-one-that-fits", base(), b(9, &[(2, 10)], vec![dep(1, 2, 700 * g, &[(3, 0, true)], &[]), dep(3, 4, 4 * g, &[(1, 0, true), (1, 1, true)], &[g])])),
+        ("bad-signature-behind-the-cap-is-not-evaluated", base(), b(25, &[(2, 10)], vec![dep(1, 2, 700 * g, &[(3, 0, false)], &[]), tv(3, 4, 0)])),
         ("no-transfer-applied", base(), b(16, &[(2, 500)], vec![tv(100, 1, 0), tv(2, 101, 0)])),
         ("only-a-skipped-deposit", base(), b(17, &[(1, 0)], vec![dep(1, 2, 3 * g, &[(9, 0, true)], &[])])),
         ("bad-deposit-signature", base(), b(18, &[(2, 0)], vec![tv(1, 2, 0), dep(3, 4, 3 * g, &[(1, 0, false)], &[])])),
         ("deposit-inputs-do-not-balance", base(), b(19, &[(1, 0)], vec![dep(1, 2, 3 * g, &[(1, 0, true)], &[1])])),
         ("pool-balance-below-zero", poor(), b(20, &[(2, 0)], vec![tv(1, 2, 0), tv(3, 4, 0)])),
-        ("bundle-only-halt", halted(), b(21, &[(1, 0)], vec![tv(1, 2, 0)])),
-        ("paused", paused(), b(22, &[(1, 0)], vec![tv(1, 2, 0)])),
-        ("frozen", frozen(), b(23, &[(1, 0)], vec![tv(1, 2, 0)])),
         // Since 0.5.4 (§15.1): an output of value 0 is an output; it is created and has its index.
         ("zero-value-output-is-created", base(), b(24, &[(2, 0)], vec![wd(1, 2, &[g, 0]), wd(3, 4, &[g])])),
     ];
-    for (name, pool, view) in cases {
+    let connect_vector = |name: &str, pool: Pool, view: BView, made_by: Option<Value>| -> Value {
         let mut p = pool.clone();
         let r = connect_bundle(&mut p, &env, &view);
         let result = match &r {
@@ -699,7 +786,7 @@ pub fn v_bundle_rules() -> Value {
                 let mut q = p.clone();
                 disconnect_bundle(&mut q, &c.undo);
                 assert_eq!(q, pool, "{name}: disconnect restores the pool");
-                json!({"verdicts": c.verdicts.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>(), "fees": c.fees.to_string(),
+                json!({"verdicts": c.verdicts.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>(), "fees": c.fees.to_string(), "skipped_fees": c.skipped_fees.to_string(),
                     "pot": c.pay.pot.to_string(), "u_total": c.pay.u_total.to_string(), "records": records_json(&c.pay),
                     "owed": c.pay.owed().to_string(), "miner": (c.fees - c.pay.owed()).to_string(),
                     "undo": {"applied": c.undo.applied, "nullifiers": c.undo.nullifiers.iter().map(|x| hx(x)).collect::<Vec<_>>(), "commitments": c.undo.commitments.to_string(),
@@ -712,11 +799,35 @@ pub fn v_bundle_rules() -> Value {
                 json!({"invalid": format!("{e:?}")})
             }
         };
-        out.push(json!({"kind": "connect", "name": name, "env": {"h": env.h, "cap": env.cap.to_string(), "k": env.k.to_string(), "ks": env.ks.to_string(), "maturity": env.maturity, "tau": SMALL_WITHDRAWAL_MAX.to_string()},
-            "pool": pool_json(&pool), "bundle": view_json(&view), "result": result}));
+        let mut v = json!({"kind": "connect", "name": name, "env": {"h": env.h, "cap": env.cap.to_string()},
+            "pool": pool_json(&pool), "bundle": view_json(&view), "result": result});
+        if let Some(m) = made_by {
+            v["made_by"] = m;
+        }
+        v
+    };
+    for (name, pool, view) in cases {
+        out.push(connect_vector(name, pool, view, None));
     }
-    // Block sequences (0.3.1: B-1 to B-4, O-1): queue service, voiding, undo across
-    // window starts, the cap on one withdrawal, released exit claims.
+    // Leaf transfers (0.6.0: §7.9 rules 1b and 1c, SPEC-219, SPEC-220).
+    for (name, t) in leaf_cases() {
+        let pool = rule_pool();
+        let mut p = pool.clone();
+        let txid = b32("leaf-txid", out.len() as u32);
+        let r = connect_leaf(&mut p, &env, txid, &t);
+        let view = view_json(&BView { txid, tree: sub(1, 0, 0), transfers: vec![t.clone()] });
+        let result = match &r {
+            Ok(c) => json!({"fees": c.fees.to_string(), "pool_after": pool_json(&p)}),
+            Err(e) => {
+                assert_eq!(p, pool);
+                json!({"invalid": format!("{e:?}")})
+            }
+        };
+        out.push(json!({"kind": "leaf-connect", "name": name, "env": {"h": env.h, "cap": env.cap.to_string()},
+            "pool": pool_json(&pool), "txid": view["txid"], "transfer": view["transfers"][0], "result": result}));
+    }
+    // Block sequences (0.6.0): withdrawals of any amount, the turnstile, undo, the cap
+    // against the block's running debit.
     for (name, start, steps) in block_sequences() {
         let mut ch = start.clone();
         let mut undos: Vec<BlockUndo> = Vec::new();
@@ -727,16 +838,15 @@ pub fn v_bundle_rules() -> Value {
                     let r = connect_block(&mut ch, be, items);
                     let result = match r {
                         Ok((u, c)) => {
-                            let j = json!({"served": c.served.iter().map(|(t, a)| json!([hx(t), a.to_string()])).collect::<Vec<_>>(),
-                                "classes": c.classes.iter().map(|x| x.map(|y| format!("{y:?}"))).collect::<Vec<_>>(), "voided": c.voided.to_string(),
-                                "undo": {"balance": u.balance.to_string(), "gross": u.gross.to_string(), "immediate": u.immediate.to_string(), "window": u.window},
+                            let j = json!({"running_debit": c.debit.to_string(), "fees": c.fees.to_string(), "skipped_fees": c.skipped_fees.to_string(),
+                                "undo": {"balance": u.balance.to_string()},
                                 "chain_after": chain_json(&ch)});
                             undos.push(u);
                             j
                         }
                         Err(e) => json!({"invalid": format!("{e:?}"), "chain_after": chain_json(&ch)}),
                     };
-                    js.push(json!({"op": "connect", "env": {"h": be.h, "window": be.window, "cap": be.cap.to_string(), "k": be.k.to_string(), "ks": be.ks.to_string(), "maturity": be.maturity, "tau": SMALL_WITHDRAWAL_MAX.to_string()},
+                    js.push(json!({"op": "connect", "env": {"h": be.h, "cap": be.cap.to_string()},
                         "items": items.iter().map(item_json).collect::<Vec<_>>(), "result": result}));
                 }
                 Step::Disconnect => {
@@ -820,7 +930,97 @@ pub fn v_bundle_rules() -> Value {
             "leaf_reserve_0_3_4": LeafLimits::v0_3_4().reserve,
             "result_0_3_4": match check_block_weight_with(0, &txs, LeafLimits::v0_3_4()) { Ok(()) => "ok".to_string(), Err(e) => format!("{e:?}") }}));
     }
-    file_at("0.4", "bundle node rules: skip rule, value balances, host fees, undo data; block weight", "15.6, 16", out)
+    // SPEC-235 (§15.6 S2 as ycashd decides it): a provably unspendable output is never a
+    // coin (OP_RETURN first, or longer than 10,000 bytes), a bundle's record outputs
+    // included; a coinbase coin, mature or not, and a coin of the same block are skipped;
+    // a spendable coin of another script kind (P2SH) makes the bundle invalid, unless the
+    // deposit is skipped before B6 (S1, S2, S3). `made_by`: the block at h - 1 that created
+    // the coins, connected to the rule pool; the vector's pool is the pool it left.
+    for (name, pool, view, made_by) in s2_cases() {
+        out.push(connect_vector(name, pool, view, made_by));
+    }
+    bundle_once_vectors(&mut out);
+    block_shape_vectors(&mut out);
+    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234); block shapes, the Merkle-mutation guard before B1b; S2 and the coin rule coin by coin (SPEC-235)", "15.6, 16", out)
+}
+
+/// Rule B1b (§15.6, since 0.6.0, SPEC-234): the block's transactions in order
+/// (coinbase first, `bundle` false for it and for leaves) and the earlier blocks
+/// of the chain that hold transactions of interest, some outside the window.
+fn bundle_once_vectors(out: &mut Vec<Value>) {
+    let t = |n: u32| b32("bundle-once-txid", n);
+    let cb = |h: u32| (b32("bundle-once-coinbase", h), false);
+    let (bu, lf) = (|n: u32| (t(n), true), |n: u32| (t(n), false));
+    let h = 5_000u32;
+    let w = BUNDLE_ONCE_WINDOW;
+    let cases: Vec<(&str, u32, Vec<(B32, bool)>, Vec<(u32, Vec<B32>)>)> = vec![
+        ("no-duplicate", h, vec![cb(h), bu(1), lf(2), bu(3)], vec![(h - 1, vec![cb(h - 1).0, t(4)]), (h - 50, vec![t(5)])]),
+        ("different-txids-in-the-window", h, vec![cb(h), bu(1), bu(2)], vec![(h - 1, vec![t(3)]), (h - 50, vec![t(4), t(5)]), (h - w, vec![t(6)])]),
+        ("same-bundle-twice-in-one-block", h, vec![cb(h), bu(1), bu(1)], vec![]),
+        ("same-bundle-three-times-in-one-block", h, vec![cb(h), bu(1), lf(2), bu(1), bu(1)], vec![]),
+        ("copy-in-the-block-before", h, vec![cb(h), bu(1)], vec![(h - 1, vec![cb(h - 1).0, t(1)])]),
+        ("copy-95-blocks-earlier-at-the-window-edge", h, vec![cb(h), bu(2), bu(1)], vec![(h - w, vec![t(1)])]),
+        ("copy-96-blocks-earlier-outside-the-window-b1a-b2-refuse-it", h, vec![cb(h), bu(1)], vec![(h - w - 1, vec![t(1)])]),
+        ("copy-above-and-below-the-window-edge", h, vec![cb(h), bu(2), bu(1)], vec![(h - w - 1, vec![t(2)]), (h - w, vec![t(1)])]),
+        ("window-clipped-at-height-0-copy-at-0", 40, vec![cb(40), bu(1)], vec![(0, vec![t(1)]), (39, vec![t(2)])]),
+        ("window-clipped-at-height-0-no-copy", 40, vec![cb(40), bu(3)], vec![(0, vec![t(1)]), (39, vec![t(2)])]),
+        ("height-0-has-no-earlier-block", 0, vec![cb(0), bu(1)], vec![]),
+        ("leaf-txid-twice-in-one-block-not-this-rule-the-nullifier-rule-refuses-it", h, vec![cb(h), lf(1), lf(1)], vec![]),
+        ("leaf-txid-of-an-earlier-block-not-this-rule", h, vec![cb(h), lf(1)], vec![(h - 1, vec![t(1)])]),
+        ("bundle-txid-of-an-earlier-leaf-in-the-block", h, vec![cb(h), lf(1), bu(1)], vec![]),
+        ("leaf-after-a-bundle-of-the-same-txid-not-this-rule", h, vec![cb(h), bu(1), lf(1)], vec![]),
+        ("bundle-txid-of-a-leaf-in-an-earlier-block", h, vec![cb(h), bu(1)], vec![(h - 10, vec![cb(h - 10).0, t(1)])]),
+        ("cross-block-copy-before-an-in-block-copy", h, vec![cb(h), bu(2), bu(1), bu(2)], vec![(h - 10, vec![t(1)])]),
+        ("in-block-copy-before-a-cross-block-copy", h, vec![cb(h), bu(2), bu(2), bu(1)], vec![(h - 10, vec![t(1)])]),
+        ("copy-in-block-and-across-blocks-at-one-index", h, vec![cb(h), bu(1), bu(1)], vec![(h - 1, vec![t(1)])]),
+    ];
+    for (name, h, block, chain) in cases {
+        let map: std::collections::BTreeMap<u32, Vec<B32>> = chain.iter().cloned().collect();
+        let r = bundle_once(h, &block, &map);
+        out.push(json!({"kind": "bundle-once", "name": name, "h": h, "window": w,
+            "block": block.iter().map(|(x, b)| json!({"txid": hx(x), "bundle": b})).collect::<Vec<_>>(),
+            "chain": map.iter().map(|(hh, xs)| json!({"height": hh, "txids": xs.iter().map(|x| hx(x)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "result": if r.is_ok() { "ok" } else { "bad-yugen-bundle-duplicate" }, "index": r.err()}));
+    }
+}
+
+/// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"): transaction lists
+/// with a repeated txid, whether the guard flags them, the shortest proper prefix with
+/// the same Merkle root, and the class (`valid-shape`, `invalid, hash-level` or
+/// `invalid, body-replaceable`). No chain: clause (b) is not exercised here.
+fn block_shape_vectors(out: &mut Vec<Value>) {
+    let t = |n: u32| b32("block-shape-txid", n);
+    let h = 5_000u32;
+    let cb = (b32("block-shape-coinbase", h), false);
+    let (bu, lf) = (|n: u32| (t(n), true), |n: u32| (t(n), false));
+    // T = bu(1), the repeated bundle; X, Y, Z, W = lf(2), lf(3), lf(4), lf(5).
+    let cases: Vec<(&str, Vec<(B32, bool)>)> = vec![
+        ("control-cb-x-t", vec![cb, lf(2), bu(1)]),
+        ("cb-x-t-t-mutated-same-root-as-cb-x-t", vec![cb, lf(2), bu(1), bu(1)]),
+        ("cb-t-t-t-mutated-same-root-as-cb-t-t", vec![cb, bu(1), bu(1), bu(1)]),
+        ("cb-t-t-not-mutated-b1b-verdict", vec![cb, bu(1), bu(1)]),
+        ("cb-t-x-t-not-mutated-b1b-verdict", vec![cb, bu(1), lf(2), bu(1)]),
+        ("eight-leaves-last-pair-of-level-1-repeated-mutated", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1), lf(5)]),
+        ("seven-leaves-one-short-of-the-mutated-eight-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1)]),
+        ("eight-leaves-last-pair-swapped-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), lf(5), bu(1)]),
+        ("inner-pair-repeated-mutated", vec![cb, lf(2), bu(1), bu(1), lf(3), lf(4)]),
+        ("leaf-repeated-at-the-end-mutated-b1b-silent", vec![cb, lf(2), lf(3), lf(3)]),
+        ("whole-four-repeated-mutated-no-shorter-list-has-the-root", vec![cb, lf(2), bu(1), lf(3), cb, lf(2), bu(1), lf(3)]),
+    ];
+    let none = std::collections::BTreeMap::new();
+    let tx = |l: &[(B32, bool)]| l.iter().map(|(x, b)| json!({"txid": hx(x), "bundle": b})).collect::<Vec<_>>();
+    for (name, block) in cases {
+        let ids: Vec<B32> = block.iter().map(|(x, _)| *x).collect();
+        let (root, mutated) = merkle_root_mutated(&ids);
+        let same = (1..ids.len()).find(|&k| merkle_root_mutated(&ids[..k]).0 == root);
+        let (class, reason) = block_shape(h, &block, &none);
+        let b1b = bundle_once(h, &block, &none);
+        out.push(json!({"kind": "block-shape", "name": name, "h": h, "block": tx(&block),
+            "merkle_root": hx(&root), "mutated": mutated, "mutated_every_pair": merkle_mutated_every_pair(&ids),
+            "same_root_as": same.map(|k| tx(&block[..k])),
+            "b1b": if b1b.is_ok() { "ok" } else { "bad-yugen-bundle-duplicate" }, "b1b_index": b1b.err(),
+            "class": class.label(), "reason_ycashd": reason}));
+    }
 }
 
 // ------------------------------------------------------- host indexes (§17)
@@ -1232,38 +1432,40 @@ pub fn v_host_index() -> Value {
 
 type Applied = Vec<Option<(u64, u64)>>;
 
-/// One block's bundles through §13.3.3 since 0.5.0: pay per bundle, `P_s` in
-/// first-paid order, the outflow split (`af` 0, `G` 0) and the record run.
+/// One block's bundles through §13.3.3: pay per bundle, `P_s` in first-paid
+/// order and, since 0.6.0 (SPEC-230), the record run unscaled (`v_s = P_s`).
 pub struct BlockPay {
     pub pays: Vec<crate::safety::BundlePay>,
     pub owed: Vec<(Vec<u8>, u64, usize)>,
-    pub split: crate::safety::FeeSplit,
+    /// `v_s` per script of `owed`.
+    pub values: Vec<u64>,
+    /// The block's applied Yugen fees less the run's values.
+    pub miner: u64,
     pub run: Vec<(Vec<u8>, u64)>,
     pub cb_weight: Vec<u64>,
 }
 
-pub fn block_pay(bundles: &[(Node, Applied)], kf_block: u64) -> BlockPay {
+pub fn block_pay(bundles: &[(Node, Applied)]) -> BlockPay {
     use crate::safety::*;
-    let (k, _) = outflow_caps(RATCHET_C0);
     let pays: Vec<BundlePay> = bundles.iter().map(|(t, a)| bundle_pay(t, a)).collect();
     let fees: u64 = pays.iter().map(|p| p.fees).sum();
     let owed = block_owed(&pays);
-    let mut g = 0;
-    let split = fee_outflow(fees, &owed.iter().map(|o| o.1).collect::<Vec<_>>(), kf_block, 0, k, &mut g);
-    let run = record_run(&owed, &split.hosts);
-    let cb_weight = coinbase_weight(bundles.len(), &owed, &split.hosts);
-    BlockPay { pays, owed, split, run, cb_weight }
+    let values: Vec<u64> = owed.iter().map(|o| o.1).collect();
+    let run = run_of(&owed);
+    let cb_weight = coinbase_weight(bundles.len(), &owed, &values);
+    let miner = fees - values.iter().sum::<u64>();
+    BlockPay { pays, owed, values, miner, run, cb_weight }
 }
 
 fn applied_json(a: &[Option<(u64, u64)>]) -> Value {
     json!(a.iter().map(|x| x.map(|(f, cf)| json!([f.to_string(), cf.to_string()])).unwrap_or(Value::Null)).collect::<Vec<_>>())
 }
 
-fn block_json(bundles: &[(Node, Applied)], kf_block: u64, bp: &BlockPay) -> Value {
+fn block_json(bundles: &[(Node, Applied)], bp: &BlockPay) -> Value {
     json!({"bundles": bundles.iter().map(|(t, a)| json!({"tree": tree_json(t), "applied": applied_json(a)})).collect::<Vec<_>>(),
-        "kf_block": kf_block.to_string(), "fees": bp.pays.iter().map(|p| p.fees).sum::<u64>().to_string(),
+        "fees": bp.pays.iter().map(|p| p.fees).sum::<u64>().to_string(),
         "owed": bp.owed.iter().map(|o| json!([hx(&o.0), o.1.to_string(), o.2])).collect::<Vec<_>>(),
-        "values": bp.split.hosts.iter().map(|v| v.to_string()).collect::<Vec<_>>(), "miner_income": bp.split.miner.to_string(),
+        "values": bp.values.iter().map(|v| v.to_string()).collect::<Vec<_>>(), "miner_income": bp.miner.to_string(),
         "run": bp.run.iter().map(|(s, v)| json!([hx(s), v.to_string()])).collect::<Vec<_>>(),
         "coinbase_weight": bp.cb_weight})
 }
@@ -1296,10 +1498,9 @@ pub fn v_coinbase() -> Value {
         (Node::merge_with(vec![s(2, payee.clone()), s(2, pqpkh(61, 1))], ydf.clone()), vec![cl(1), cl(1), cl(0), cl(0)]),
         (Node::merge_with(vec![s(1, pool.clone()), s(1, pqpkh(61, 1))], p2pkh(62)), vec![cl(2), cl(0)]),
     ];
-    let kf = 1_000_000_000_000u64;
-    let bp = block_pay(&bundles, kf);
+    let bp = block_pay(&bundles);
     assert_eq!(bp.run.len(), 5);
-    let mut v = block_json(&bundles, kf, &bp);
+    let mut v = block_json(&bundles, &bp);
     v["kind"] = json!("coinbase-run");
     v["name"] = json!("two-bundles-scripts-coincide-with-the-head");
     out.push(v);
@@ -1344,9 +1545,9 @@ pub fn v_coinbase() -> Value {
     }
     // No record paid: any coinbase is accepted, the run is empty.
     let none: Vec<(Node, Applied)> = vec![(Node::merge(vec![s(1, vec![]), s(1, vec![])]), vec![cl(0), cl(0)])];
-    let bp0 = block_pay(&none, kf);
+    let bp0 = block_pay(&none);
     assert!(bp0.run.is_empty());
-    let mut v = block_json(&none, kf, &bp0);
+    let mut v = block_json(&none, &bp0);
     v["kind"] = json!("coinbase-run");
     v["name"] = json!("unclaimed-tree-no-run");
     out.push(v);
@@ -1357,9 +1558,9 @@ pub fn v_coinbase() -> Value {
         mrecs(vec![subr(3, vec![pqpkh(80, 1), p2pkh(81), p2sh(82), pqpkh(83, 2)]), subr(1, vec![p2pkh(81), vec![], pqpkh(84, 1)])], vec![pqpkh(85, 2), pqpkh(83, 2), p2sh(86)]),
         vec![cl(0), cl(1), cl(0), cl(2)],
     )];
-    let bpp = block_pay(&pp, kf);
+    let bpp = block_pay(&pp);
     assert_eq!(bpp.run.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), vec![pqpkh(85, 2), pqpkh(83, 2), p2sh(86), pqpkh(80, 1), p2pkh(81), p2sh(82), pqpkh(84, 1)]);
-    let mut v = block_json(&pp, kf, &bpp);
+    let mut v = block_json(&pp, &bpp);
     v["kind"] = json!("coinbase-run");
     v["name"] = json!("a-record-per-proof-slot-order");
     out.push(v);
@@ -1373,7 +1574,7 @@ pub fn v_coinbase() -> Value {
         out.push(json!({"kind": "run-cap", "name": if r.is_ok() { "run-at-the-cap" } else { "refused-run-one-above-the-cap" }, "entries": n, "record_run_max": RECORD_RUN_MAX,
             "result": match r { Ok(()) => "ok".to_string(), Err(e) => format!("{e:?}") }}));
     }
-    file_at("0.5.1", "the coinbase record run: the last r transparent outputs, first-paid order over a record per proof (0.5.1), aggregated per script, at most RECORD_RUN_MAX entries (0.5.1); a free head (miner, YDF, pool fee, others); a v2 quote tag in the scriptSig is not read", "13.3.12", out)
+    file_at("0.6.0", "since 0.6.0 unscaled (v_s = P_s, SPEC-230): the coinbase record run: the last r transparent outputs, first-paid order over a record per proof (0.5.1), aggregated per script, at most RECORD_RUN_MAX entries (0.5.1); a free head (miner, YDF, pool fee, others); a v2 quote tag in the scriptSig is not read", "13.3.12", out)
 }
 
 /// §16.2 W5 since 0.5.0 (SPEC-205): each bundle's weight and bytes include
@@ -1436,28 +1637,23 @@ pub fn v_weight() -> Value {
             "n1500_40_payees": size(1500, 40).0, "n1500_all_fresh": size(1500, usize::MAX).0}));
     }
     let s = |n: usize, script: Vec<u8>| Node::sub(n as u8, script);
-    let kf = 1_000_000_000_000u64;
     let a = (Node::merge_with(vec![s(2, pqpkh(70, 2)), s(1, pqpkh(71, 2))], pqpkh(72, 1)), vec![cl(0), cl(0), cl(1)]);
     let b = (Node::merge(vec![s(1, pqpkh(71, 2)), s(1, p2pkh(73))]), vec![cl(3), cl(0)]);
     let c = (Node::merge_with(vec![s(1, pqpkh(70, 2)), s(1, p2sh(74))], pqpkh(72, 1)), vec![cl(2), cl(2)]);
-    let cases: Vec<(&str, Vec<(Node, Applied)>, u64)> = vec![
-        ("repeated-scripts-first-paid", vec![a.clone(), b.clone(), c.clone()], kf),
-        ("reordered-bundles", vec![c.clone(), b.clone(), a.clone()], kf),
-        ("skipped-record-does-not-pay-first", vec![(a.0.clone(), vec![None, None, cl(1)]), b.clone(), c.clone()], kf),
-        ("zero-scaled-scripts-excluded", vec![a.clone(), b.clone(), c.clone()], 30),
+    let cases: Vec<(&str, Vec<(Node, Applied)>)> = vec![
+        ("repeated-scripts-first-paid", vec![a.clone(), b.clone(), c.clone()]),
+        ("reordered-bundles", vec![c.clone(), b.clone(), a.clone()]),
+        ("skipped-record-does-not-pay-first", vec![(a.0.clone(), vec![None, None, cl(1)]), b.clone(), c.clone()]),
     ];
-    for (name, bundles, kfb) in cases {
-        let bp = block_pay(&bundles, kfb);
-        if name.starts_with("zero") {
-            assert!(bp.split.hosts.contains(&0) && bp.run.len() < bp.owed.len());
-        }
-        let mut v = block_json(&bundles, kfb, &bp);
+    for (name, bundles) in cases {
+        let bp = block_pay(&bundles);
+        let mut v = block_json(&bundles, &bp);
         v["kind"] = json!("w5-coinbase");
         v["name"] = json!(name);
         out.push(v);
     }
     // W5 with the term: bundle bytes (weight equal) at the limit less the term, accepted; one more, refused.
-    let bp = block_pay(&[a.clone(), b.clone(), c.clone()], kf);
+    let bp = block_pay(&[a.clone(), b.clone(), c.clone()]);
     let term: u64 = bp.cb_weight.iter().sum();
     for (name, extra) in [("w5-at-the-limit", 0u64), ("w5-one-over", 1)] {
         let wsum = BLOCK_WEIGHT_MAX - LEAF_RESERVE - term + extra;
@@ -1465,5 +1661,5 @@ pub fn v_weight() -> Value {
         out.push(json!({"kind": "w5", "name": name, "bundle_weight": wsum.to_string(), "coinbase_terms": bp.cb_weight, "limit": (BLOCK_WEIGHT_MAX - LEAF_RESERVE).to_string(),
             "result": if ok { "ok" } else { "BundleWeight" }}));
     }
-    file_at("0.5.1", "W5's coinbase term: 9 + len(s) per script a bundle pays first with a positive value; sizing at 40, 2,005 and 5,460 addresses (0.5.1: a record per proof); capacity with the payee table (0.5.1, computed)", "16.2", out)
+    file_at("0.6.0", "since 0.6.0 with unscaled run values: W5's coinbase term: 9 + len(s) per script a bundle pays first with a positive value; sizing at 40, 2,005 and 5,460 addresses (0.5.1: a record per proof); capacity with the payee table (0.5.1, computed)", "16.2", out)
 }

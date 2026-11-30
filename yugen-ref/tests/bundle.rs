@@ -1,6 +1,7 @@
-//! Property tests of specification 0.3: the bundle (§15), fees and weight
-//! (§16), and the 0.3 safety-rule changes (§13.2.1, §13.2.2, §13.3). Each
-//! test that models an interaction of two rules names both.
+//! Property tests of the bundle (§15), fees and weight (§16) and the consensus
+//! safety rules (§13.3; since 0.6.0 the pool cap schedule, the turnstile and the
+//! running debit, with the withdrawn rules' tests gone). Each test that models an
+//! interaction of two rules names both.
 
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -43,7 +44,7 @@ fn op(i: u8) -> Outpoint {
 
 fn arb_transfer() -> impl Strategy<Value = TView> {
     (0u8..10, 1u8..10, 0u8..4, 0u8..3, 1u64..40, prop::collection::vec(0u8..6, 1..3), 0u64..3, any::<bool>()).prop_map(|(a, d, class, kind, amt, ins, change, sig)| {
-        let mut t = TView { nf: [nf(a), nf((a + d) % 10)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![] };
+        let mut t = TView { nf: [nf(a), nf((a + d) % 10)], fee: BASE_FEE << class, class_fee: BASE_FEE << class, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] };
         match kind {
             1 => {
                 t.vb_out = amt * G;
@@ -64,13 +65,13 @@ fn arb_transfer() -> impl Strategy<Value = TView> {
 }
 
 fn arb_pool() -> impl Strategy<Value = Pool> {
-    (prop::collection::btree_set(0u8..10, 0..4), prop::collection::vec(0u8..3, 6), 0u64..2_000, 0u64..130, 0u64..35).prop_map(|(spent, utx, bal, gross, imm)| {
-        let mut p = Pool { balance: bal * G, commitments: 7, gross: gross * G, immediate: imm.min(gross) * G, ..Pool::default() };
+    (prop::collection::btree_set(0u8..10, 0..4), prop::collection::vec(0u8..3, 6), 0u64..2_000).prop_map(|(spent, utx, bal)| {
+        let mut p = Pool { balance: bal * G, commitments: 7, ..Pool::default() };
         p.nullifiers = spent.into_iter().map(nf).collect();
         for (i, state) in utx.into_iter().enumerate() {
             // 0: absent, 1: spendable, 2: not yet spendable.
             if state > 0 {
-                p.utxos.insert(op(i as u8), Utxo { value: (i as u64 + 1) * 10 * G, spendable_from: if state == 1 { 0 } else { 9_999 } });
+                p.utxos.insert(op(i as u8), Utxo::plain((i as u64 + 1) * 10 * G, if state == 1 { 0 } else { 9_999 }));
             }
         }
         p
@@ -78,7 +79,7 @@ fn arb_pool() -> impl Strategy<Value = Pool> {
 }
 
 fn env() -> Env {
-    Env { h: 5_000, cap: 1_500 * G, k: 125 * G, ks: 31 * G, maturity: EXIT_MATURITY }
+    Env { h: 5_000, cap: 1_500 * G }
 }
 
 /// Sub-bundles of at most 4 under merges; a record is claimed when its flag is set (0.5.0).
@@ -105,8 +106,8 @@ fn total_utxo(p: &Pool) -> u128 {
 }
 
 /// What a pool holds apart from the identity of its outputs.
-fn shape(p: &Pool) -> (BTreeSet<B32>, u64, u64, u64, u64, u128, usize, Vec<u64>) {
-    (p.nullifiers.clone(), p.commitments, p.balance, p.gross, p.immediate, total_utxo(p), p.utxos.len(), p.queue.iter().map(|q| q.2).collect())
+fn shape(p: &Pool) -> (BTreeSet<B32>, u64, u64, u128, usize) {
+    (p.nullifiers.clone(), p.commitments, p.balance, total_utxo(p), p.utxos.len())
 }
 
 proptest! {
@@ -139,7 +140,7 @@ proptest! {
                 for (i, t) in ts.iter().enumerate() {
                     let outs: Vec<Outpoint> = (0..t.vout.len() as u32).map(|j| Outpoint { txid: view.txid, index: out_index + j }).collect();
                     out_index += t.vout.len() as u32;
-                    if matches!(c.verdicts[i], Verdict::Applied(_)) {
+                    if matches!(c.verdicts[i], Verdict::Applied) {
                         prop_assert!(t.nf.iter().all(|x| p.nullifiers.contains(x)));
                         prop_assert!(t.vin.iter().all(|x| !p.utxos.contains_key(&x.prevout)));
                         prop_assert!(outs.iter().all(|o| p.utxos.contains_key(o)));
@@ -148,7 +149,7 @@ proptest! {
                         // (an input may still be gone because an applied transfer spent it).
                         prop_assert!(outs.iter().all(|o| !p.utxos.contains_key(o)));
                         for x in &t.vin {
-                            let by_other = ts.iter().enumerate().any(|(k, o)| k != i && matches!(c.verdicts[k], Verdict::Applied(_)) && o.vin.iter().any(|y| y.prevout == x.prevout));
+                            let by_other = ts.iter().enumerate().any(|(k, o)| k != i && matches!(c.verdicts[k], Verdict::Applied) && o.vin.iter().any(|y| y.prevout == x.prevout));
                             prop_assert!(by_other || p.utxos.get(&x.prevout) == pool.utxos.get(&x.prevout));
                         }
                     }
@@ -157,11 +158,12 @@ proptest! {
                 let added: BTreeSet<B32> = p.nullifiers.difference(&pool.nullifiers).cloned().collect();
                 prop_assert_eq!(&added, &c.undo.nullifiers.iter().cloned().collect::<BTreeSet<_>>());
                 prop_assert_eq!(p.commitments, pool.commitments + 2 * c.undo.applied.len() as u64);
-                // Skip rule x ratchet (S3): a bundle never takes a pool under the cap over it.
+                // Skip rule x pool cap (S3): a bundle never takes a pool under the cap over it.
                 prop_assert!(pool.balance > e.cap || p.balance <= e.cap);
-                // Skip rule x outflow: the window's totals stay within K and Ks.
-                prop_assert!(pool.gross > e.k || p.gross <= e.k);
-                prop_assert!(pool.immediate > e.ks || p.immediate <= e.ks);
+                // Free movement (0.6.0): every output is spendable at once, and a skipped
+                // transfer's fee is not among the fees.
+                prop_assert!(c.undo.created.iter().all(|o| p.utxos[o].spendable_from == e.h));
+                prop_assert_eq!(c.skipped_fees, ts.iter().enumerate().filter(|(i, _)| !c.undo.applied.contains(i)).map(|(_, t)| t.fee).sum::<u64>());
                 // Undo (T-2): disconnect restores the pool, and no nullifier of an earlier block is removed.
                 let mut q = p.clone();
                 disconnect_bundle(&mut q, &c.undo);
@@ -181,9 +183,9 @@ proptest! {
             let mut single = pool.clone();
             for (i, t) in ts.iter().enumerate() {
                 let r = connect_bundle(&mut single, &e, &BView { txid: b32("prop-single", i as u32), tree: one_sub(1), transfers: vec![t.clone()] });
-                prop_assert_eq!(r.is_ok(), matches!(c.verdicts[i], Verdict::Applied(_)));
+                prop_assert_eq!(r.is_ok(), matches!(c.verdicts[i], Verdict::Applied));
                 if let Ok(s) = r {
-                    prop_assert_eq!(Verdict::Applied(match c.verdicts[i] { Verdict::Applied(x) => x, _ => None }), s.verdicts[0]);
+                    prop_assert_eq!(Verdict::Applied, s.verdicts[0]);
                 }
             }
             prop_assert_eq!(shape(&whole), shape(&single));
@@ -295,206 +297,6 @@ proptest! {
         prop_assert_eq!(check_block_weight(80, &[TxWeight { kind: TxKind::RecursionClaim, bytes, proofs: vec![proof] }]), Ok(()));
     }
 
-    /// Outflow caps as fractions of the value cap (S-5, SPEC-83).
-    #[test]
-    fn outflow_caps_follow_the_value_cap(cap in any::<u64>(), more in any::<u64>(), h in 0u32..2_000_000) {
-        let (k, ks) = outflow_caps(cap);
-        prop_assert!(ks <= k && k <= cap);
-        prop_assert!(cap == 0 || k < cap);
-        let (k2, ks2) = outflow_caps(cap.saturating_add(more));
-        prop_assert!(k2 >= k && ks2 >= ks);
-        // One K per window: every height of a window reads the cap at the window's first height.
-        let h_act = 1_000u32;
-        let ws = window_start(h_act + h, h_act);
-        prop_assert!(ws <= h_act + h && h_act + h - ws < OUTFLOW_WINDOW && (ws - h_act) % OUTFLOW_WINDOW == 0);
-        prop_assert_eq!(window_start(ws, h_act), ws);
-    }
-
-    /// Bounties (R-15, SPEC-84, SPEC-105): a share of the pool with a floor; only the claim's
-    /// outputs at once; the rest from a settlement, net of lambda times the over-claim.
-    #[test]
-    fn bounty_arithmetic(pool in any::<u64>(), permille in 0u64..=1000, at_claim in any::<u64>(), claims in prop::collection::vec(0u64..1_000_000, 0..5), over in 0u128..3_000_000, avail in 0u128..3_000_000) {
-        let e = bounty_entitlement(pool, permille, BOUNTY_MIN);
-        prop_assert!(e >= BOUNTY_MIN && e >= (pool as u128 * permille as u128 / 1000) as u64);
-        let (now, later) = bounty_split(e, at_claim);
-        prop_assert!(now <= at_claim && now + later == e);
-        let paid = bounty_shares(&claims, over, BOUNTY_NET_LAMBDA, avail);
-        let total: u128 = claims.iter().map(|&c| c as u128).sum();
-        prop_assert!(paid.iter().zip(&claims).all(|(p, c)| p <= c));
-        // SPEC-129 (I-2): capped by the sources first, then netted.
-        prop_assert_eq!(paid.iter().map(|&p| p as u128).sum::<u128>(), total.min(avail).saturating_sub(over * BOUNTY_NET_LAMBDA as u128));
-    }
-
-    /// I-1 (SPEC-105): with the whole deferred part netted by lambda = 2, a finder who took
-    /// T > 0 before firing receives less than firing at once whenever T < E - now, and at
-    /// most `now` beyond the theft otherwise. Unclaimed honest value L masks up to L.
-    #[test]
-    fn steal_then_fire_never_beats_firing_at_once(pool in 0u64..=RATCHET_CMAX, t in 1u128..(RATCHET_CMAX as u128), l in 0u128..(RATCHET_CMAX as u128)) {
-        let e = bounty_entitlement(pool, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-        let now = BOUNTY_AT_CLAIM;
-        let all = (e - now) as u128;
-        let pay = finder_payoff(t, t, e, now, BOUNTY_NET_LAMBDA, all);
-        if t < (e - now) as u128 { prop_assert!(pay < e as u128); } else { prop_assert_eq!(pay, t + now as u128); }
-        let masked = finder_payoff(t, t.saturating_sub(l), e, now, BOUNTY_NET_LAMBDA, all);
-        prop_assert!(masked <= (e as u128 + l).max(t + now as u128));
-    }
-
-    /// I-2 (SPEC-129): whatever the sources `a` hold, with `D = min(E - now, a)`, a finder
-    /// who took `0 < T <= D` before firing receives less than firing at once (`now + D`),
-    /// and the 0.3.3 order (net, then cap) pays more than that whenever `λT <= E - now - a`.
-    #[test]
-    fn capping_before_netting_keeps_firing_at_once_best(pool in 0u64..=RATCHET_CMAX, t in 1u128..(RATCHET_CMAX as u128), a in 0u128..(RATCHET_CMAX as u128)) {
-        let e = bounty_entitlement(pool, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-        let now = BOUNTY_AT_CLAIM;
-        let d = ((e - now) as u128).min(a);
-        let at_once = finder_payoff(0, 0, e, now, BOUNTY_NET_LAMBDA, a);
-        prop_assert_eq!(at_once, now as u128 + d);
-        let pay = finder_payoff(t, t, e, now, BOUNTY_NET_LAMBDA, a);
-        if t <= d { prop_assert!(pay < at_once); }
-        prop_assert!(pay <= t.max(d) + now as u128);
-        let old = finder_payoff_netted_first(t, t, e, now, BOUNTY_NET_LAMBDA, a);
-        if BOUNTY_NET_LAMBDA as u128 * t <= (e - now) as u128 - d { prop_assert!(old > at_once); }
-    }
-
-    /// SPEC-127, SPEC-131: from activation the pool holds the funded note's value, so firing
-    /// it alone leaves every honest claim covered; while the note is unspent the over-claim
-    /// counts it, so the note's value never hides a theft.
-    #[test]
-    fn the_funded_note_is_backed_and_never_hides_theft(h in 0u64..=RATCHET_C0, t in 0u64..=CANARY_VALUE, claims_forger in any::<bool>()) {
-        let b0 = Pool::at_activation().balance;
-        prop_assert_eq!(b0, CANARY_VALUE);
-        let bf = b0 + h - BOUNTY_AT_CLAIM;
-        let rest = CANARY_VALUE - BOUNTY_AT_CLAIM;
-        let mut claims = vec![FrozenClaim { value: h, created: 0, late: false }];
-        if claims_forger { claims.push(FrozenClaim { value: rest, created: 0, late: false }); }
-        let (paid, _, over) = settle_frozen(bf, 0, &claims);
-        prop_assert_eq!(paid[0], h);
-        prop_assert_eq!(over, 0);
-        // The note unspent, T taken by forged withdrawals, every honest claim made.
-        let bf = b0 + h - t;
-        prop_assert_eq!(over_claim(h as u128, bf, true), t as u128);
-        prop_assert_eq!(over_claim(h as u128, bf, false), 0);
-    }
-}
-
-/// O-3 (SPEC-128): the bound counts the freezing block and the exempt withdrawal; both
-/// traces of `safety.json` attain it exactly where 0.3.3's form fell short.
-#[test]
-fn the_extraction_bound_counts_the_freezing_block() {
-    let k_of = |w: u32| outflow_caps(ratchet_cap(w * OUTFLOW_WINDOW, 0, RATCHET_C0, RATCHET_P, RATCHET_CMAX, None));
-    let a = 2 * OUTFLOW_WINDOW;
-    let (k2, ks2) = k_of(2);
-    let (_, ks3) = k_of(3);
-    // Freeze in the break block: Ks of that window and the exempt withdrawal.
-    assert_eq!(extraction_bound(a, a, a.checked_sub(EXIT_MATURITY), 0, &k_of, true), ks2 as u128 + BOUNTY_AT_CLAIM as u128);
-    assert_eq!(extraction_bound_0_3_3(a, a, a.checked_sub(EXIT_MATURITY + 1), 0, &k_of, 0), 0);
-    // A maturing output whose maturity ends in the freezing block.
-    let e = a + EXIT_MATURITY;
-    let want = ks2 as u128 + (k2 - ks2) as u128 + ks3 as u128 + BOUNTY_AT_CLAIM as u128;
-    assert_eq!(extraction_bound_0_3_4(a, e, Some(e - EXIT_MATURITY), 0, &k_of, 0, true), want);
-    // Since 0.4 (SPEC-148, O-4) the window's fee budget `Kf` is added for the window of [a, E_m).
-    assert_eq!(extraction_bound(a, e, Some(e - EXIT_MATURITY), 0, &k_of, true), want + fee_budget(k2) as u128);
-    assert_eq!(extraction_bound_0_3_3(a, e, Some(e - EXIT_MATURITY - 1), 0, &k_of, 0), ks2 as u128);
-}
-
-/// I-3 (SPEC-130): the region at the provisional values: one window only, and only with
-/// the pool at least `κι/σ` of the cap once `BOUNTY_MIN` no longer covers `Ks`, and only
-/// while the sources outside the pool cover `Ks`.
-#[test]
-fn the_incentive_region_at_the_provisional_values() {
-    let p = RegionParams::provisional();
-    let a0 = bounty_sources_at_activation();
-    let c0 = RATCHET_C0;
-    assert!(incentive_region(c0, c0, 1, 0, a0, p).holds());
-    assert!(!incentive_region(c0, c0, 2, 0, a0, p).r1);
-    assert!(incentive_region(2 * c0, 2 * c0 * 32 / 100, 1, 0, a0, p).holds());
-    assert!(!incentive_region(2 * c0, 2 * c0 * 30 / 100, 1, 0, a0, p).holds());
-    assert!(!incentive_region(5 * c0, 5 * c0, 1, 0, a0, p).holds());
-    for n in 2..=8 {
-        for cap in [c0, 2 * c0, 4 * c0, RATCHET_CMAX] {
-            assert!(!incentive_region(cap, cap, n, 0, a0, p).holds(), "N = {n} never inside at the provisional values");
-        }
-    }
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
-    /// R1 to R3 are what they say: inside the region no quiet theft of at most `Q(N)`
-    /// beats firing at once when the over-claim is measured in full (`L = 0`).
-    #[test]
-    fn inside_the_region_firing_at_once_wins(cap in RATCHET_C0..=RATCHET_CMAX, frac in 1u64..=1000, n in 1u32..4, t in 1u128..(RATCHET_CMAX as u128)) {
-        let p = RegionParams::provisional();
-        let pool = (cap as u128 * frac as u128 / 1000) as u64;
-        let a0 = bounty_sources_at_activation();
-        let r = incentive_region(cap, pool, n, 0, a0, p);
-        if r.holds() {
-            let t = t % (r.q + 1);
-            prop_assume!(t > 0);
-            let e = bounty_entitlement(pool, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-            let at_once = finder_payoff(0, 0, e, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128);
-            // The entitlement after the theft is read from the smaller pool: no larger.
-            let e_after = bounty_entitlement(pool - t as u64, BOUNTY_FREEZE_PERMILLE, BOUNTY_MIN);
-            prop_assert!(finder_payoff(t, t, e_after, BOUNTY_AT_CLAIM, BOUNTY_NET_LAMBDA, a0 as u128) < at_once);
-        }
-    }
-
-    /// The canary reserve (SPEC-106): every pausing canary can be paid at its claim, whatever
-    /// deferred payments came before; the reserve never goes below zero.
-    #[test]
-    fn canary_reserve_keeps_the_claims_back(ops in prop::collection::vec((0u8..3, any::<u64>()), 0..20)) {
-        let mut r = CanaryReserve::default();
-        for (op, x) in ops {
-            match op {
-                0 => { r.accrue(x % 1_000_000_000_000); }
-                1 => { let _ = r.pay_deferred(x); }
-                _ => { if r.unfired > 0 { prop_assert_eq!(r.pay_claim(BOUNTY_AT_CLAIM), Ok(BOUNTY_AT_CLAIM)); } }
-            }
-            prop_assert!(r.balance >= r.unfired as u64 * BOUNTY_AT_CLAIM);
-        }
-    }
-
-    /// K-1 (SPEC-102): once both systems' claims stand, the pool is frozen; a release of one
-    /// system in between makes the other's claim a pause again.
-    #[test]
-    fn both_systems_shown_broken_freeze(seq in prop::collection::vec(0u8..4, 0..8)) {
-        let mut st = SystemCanaries::default();
-        let mut frozen = false;
-        for x in seq {
-            match x {
-                0 | 1 => {
-                    let s = x as usize;
-                    let other = st.standing[1 - s];
-                    match st.accept(s) {
-                        Some(CanaryEffect::Freeze) => { prop_assert!(other); frozen = true; }
-                        Some(CanaryEffect::Pause) => prop_assert!(!other),
-                        None => {}
-                    }
-                }
-                _ => { st.release((x - 2) as usize); }
-            }
-            if st.standing == [true, true] { prop_assert!(frozen); }
-        }
-    }
-
-    /// A single-system canary pauses at once and never shortens a pause (SPEC-85),
-    /// and since 0.4.1 leaves the cool-down as it was (SPEC-157, P-2).
-    #[test]
-    fn canary_pause(end in 0u32..20_000, cool in 0u32..40_000, h in 0u32..20_000) {
-        let mut st = Pause { end, cool_end: cool };
-        st.canary(h);
-        prop_assert!(st.end >= end && (h..=h + PAUSE_BLOCKS).all(|x| st.paused(x)));
-        prop_assert_eq!(st.cool_end, cool);
-    }
-
-    /// P-2 (SPEC-157): after canary pauses alone, the miners' signal is never
-    /// refused, at any height: no stretch of refusal exists that the holder of a
-    /// canary claim could place.
-    #[test]
-    fn p2_canary_never_makes_the_cool_down_refuse_miners(hs in proptest::collection::vec(0u32..20_000, 1..4), s in 0u32..30_000) {
-        let mut st = Pause::default();
-        for h in hs { st.canary(h); }
-        prop_assert!(st.signal_accepted(s));
-    }
 }
 
 #[test]
@@ -516,11 +318,6 @@ fn the_full_tree_holds_4096_transfers() {
     assert_eq!(check_tree(&over), Err(BundleError::Transfers));
     let lpis = vec![[7u8; 32]; 4_096];
     assert_ne!(bundle_statement(&full, &lpis, 0), [0u8; 32]);
-}
-
-#[test]
-fn outflow_caps_at_activation_equal_the_fixed_amounts_of_0_2_2() {
-    assert_eq!(outflow_caps(RATCHET_C0), (RATCHET_C0 / 8, RATCHET_C0 / 32));
 }
 
 #[test]
@@ -603,8 +400,8 @@ fn the_depth_cell_is_the_merge_level() {
 }
 
 // ---------------------------------------------------------------------------
-// Block-level rules since 0.3.1 (B-1 to B-4, O-1): queue service, voiding,
-// undo of every block, the cap on one withdrawal, released exit claims.
+// Block-level rules since 0.6.0 (free movement): leaf transfers and bundles in
+// block order, the running debit, the cap, undo of every block.
 
 mod blocks {
     use super::*;
@@ -612,81 +409,76 @@ mod blocks {
 
     #[derive(Clone, Debug)]
     enum Op {
-        Leaf(u64),
-        Release(u64),
-        Freeze,
+        Withdraw(u64),
+        Deposit(u64),
+        BundledDeposit(u64),
     }
 
+    const CAP: u64 = 1_000_000_000_000;
+
     fn arb_block() -> impl Strategy<Value = (u32, Vec<Op>, bool)> {
-        let k = 125_000_000_000u64;
         let op = prop_oneof![
-            4 => (1u64..k + k / 5).prop_map(Op::Leaf),
-            3 => (1u64..k + k / 5).prop_map(Op::Release),
-            1 => Just(Op::Freeze),
+            4 => (1u64..CAP).prop_map(Op::Withdraw),
+            3 => (1u64..CAP).prop_map(Op::Deposit),
+            2 => (1u64..CAP).prop_map(Op::BundledDeposit),
         ];
         (1u32..1_500, prop::collection::vec(op, 0..4), any::<bool>())
     }
 
-    fn benv(h: u32) -> BlockEnv {
-        BlockEnv { h, window: h / OUTFLOW_WINDOW, cap: 1_000_000_000_000, k: 125_000_000_000, ks: 31_250_000_000, maturity: EXIT_MATURITY }
-    }
-
-    /// Transparent value created by the pool rules, plus the pool balance, plus the
-    /// fees taken. A voided output leaves the first term and enters the second (B-2);
-    /// its frozen-mode claim is a claim on the second, not more value.
+    /// Transparent value plus the pool balance plus the fees taken.
     fn value(c: &Chain, fees: u64) -> u128 {
-        c.pool.utxos.iter().filter(|(o, _)| c.created.contains_key(o)).map(|(_, u)| u.value as u128).sum::<u128>()
-            + c.pool.balance as u128
-            + fees as u128
+        c.pool.utxos.values().map(|u| u.value as u128).sum::<u128>() + c.pool.balance as u128 + fees as u128
     }
 
     proptest! {
         #![proptest_config(cfg(256))]
-        /// Conservation (B-1, B-2, O-1), every queue entry servable (B-4), voided value
-        /// credited back (B-2), and disconnect restoring the exact state, G, I and the
-        /// window included, for blocks with or without bundles (B-3).
+        /// Conservation, a pool balance within [0, cap], the balance falling by exactly the
+        /// block's running debit, a withdrawal of any amount the pool holds applied, and
+        /// disconnect restoring the exact state.
         #[test]
-        fn block_rules(g0 in 0u64..=125_000_000_000, blocks in prop::collection::vec(arb_block(), 1..8)) {
-            let start = Chain { pool: Pool { balance: 900_000_000_000, commitments: 10, gross: g0, ..Pool::default() }, window: 4, ..Chain::default() };
+        fn block_rules(b0 in 0u64..=CAP, blocks in prop::collection::vec(arb_block(), 1..8)) {
+            let mut start = Chain { pool: Pool { balance: b0, commitments: 10, ..Pool::default() } };
+            // One coin per possible deposit, funded outside the pool.
+            for i in 0..32u32 { start.pool.utxos.insert(Outpoint { txid: b32("p-coin", i), index: 0 }, Utxo::plain(CAP, 0)); }
             let mut c = start.clone();
             let mut h = 5_000u32;
-            let (mut fees, mut n) = (0u64, 0u32);
+            let (mut fees, mut n, mut coin) = (0u64, 0u32, 0u32);
             let mut undos: Vec<(BlockUndo, u64)> = Vec::new();
             let total = value(&c, 0);
             for (dh, ops, back) in blocks {
                 h += dh;
-                let be = benv(h);
+                let be = BlockEnv { h, cap: CAP };
                 let mut items = Vec::new();
-                let mut fee = 0u64;
+                let mut lone = None;
                 for op in &ops {
                     n += 1;
+                    let nf = [b32("p-nf", 2 * n), b32("p-nf", 2 * n + 1)];
+                    let dep = |a: u64, coin: &mut u32| { *coin += 1; TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: a, vb_out: 0, vin: vec![InView { prevout: Outpoint { txid: b32("p-coin", (*coin - 1) % 32), index: 0 }, sig_ok: true }], vout: vec![CAP - a], vout_scripts: vec![] } };
                     items.push(match op {
-                        Op::Leaf(a) => { fee += BASE_FEE; Item::Leaf { txid: b32("p-leaf", n), transfer: TView { nf: [b32("p-nf", 2 * n), b32("p-nf", 2 * n + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: *a, vin: vec![], vout: vec![*a] } } }
-                        Op::Release(a) => Item::Release { txid: b32("p-rel", n), amount: *a },
-                        Op::Freeze => Item::Freeze,
+                        Op::Withdraw(a) => { if ops.len() == 1 { lone = Some(*a); } Item::Leaf { txid: b32("p-leaf", n), transfer: TView { nf, fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: *a, vin: vec![], vout: vec![*a], vout_scripts: vec![] } } }
+                        Op::Deposit(a) => Item::Leaf { txid: b32("p-leaf", n), transfer: dep(*a, &mut coin) },
+                        Op::BundledDeposit(a) => Item::Bundle(BView { txid: b32("p-bundle", n), tree: Node::sub(2, vec![]), transfers: vec![TView { nf: [b32("p-nf-x", 2 * n), b32("p-nf-x", 2 * n + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] }, dep(*a, &mut coin)] }),
                     });
                 }
                 let before = c.clone();
-                let claims_before: u64 = c.claims.iter().map(|x| x.0).sum();
                 match connect_block(&mut c, &be, &items) {
                     Ok((u, r)) => {
-                        fees += fee;
-                        let claims_after: u64 = c.claims.iter().map(|x| x.0).sum();
-                        prop_assert_eq!(claims_after - claims_before, r.voided);
-                        // The pool backs the voided outputs' claims (B-2).
-                        if r.voided > 0 { prop_assert!(c.pool.balance >= claims_after); }
-                        // Serving moves nothing between the pool and the outputs (B-1).
+                        fees += r.fees;
                         prop_assert_eq!(value(&c, fees), total);
-                        prop_assert!(c.pool.queue.iter().all(|q| q.2 <= be.k));
-                        prop_assert!(c.pool.gross <= be.k && c.pool.immediate <= be.ks);
+                        prop_assert_eq!(before.pool.balance as i128 - r.debit as i128, c.pool.balance as i128);
+                        prop_assert!(c.pool.balance <= CAP);
                         if back {
                             let mut d = c.clone();
                             disconnect_block(&mut d, &u);
                             prop_assert_eq!(&d, &before);
                         }
-                        undos.push((u, fee));
+                        undos.push((u, r.fees));
                     }
-                    Err(_) => prop_assert_eq!(&c, &before),
+                    Err(_) => {
+                        prop_assert_eq!(&c, &before);
+                        // Free movement: a lone withdrawal the pool can pay with its fee is never refused.
+                        if let Some(a) = lone { prop_assert!(a as u128 + BASE_FEE as u128 > before.pool.balance as u128); }
+                    }
                 }
             }
             while let Some((u, fee)) = undos.pop() {
@@ -696,6 +488,81 @@ mod blocks {
             }
             prop_assert_eq!(c, start);
         }
+    }
+}
+
+/// §13.3.6 since 0.6.0 (SPEC-227): a schedule is well formed exactly when the five
+/// conditions hold, and `cap(h)` is the last entry at or below `h`.
+#[test]
+fn cap_schedule_well_formed_and_lookup() {
+    assert_eq!(CapSchedule::at_activation().entries(), &[(0, POOL_CAP_AT_ACTIVATION)]);
+    // §13.3.2 since 0.6.0 (SPEC-231): B = 0 at activation, with cm* as leaf 0.
+    assert_eq!((Pool::at_activation().balance, Pool::at_activation().commitments), (0, 1));
+    assert_eq!(POOL_CAP_AT_ACTIVATION, 100_000_000_000_000);
+    assert_eq!(CapSchedule::at_activation().cap(0), 1_000_000 * 100_000_000);
+    assert_eq!(CapSchedule::at_activation().cap(u32::MAX), 1_000_000 * 100_000_000);
+    let s = CapSchedule::new(&[(0, 5), (10, 5), (20, MAX_MONEY)]).unwrap();
+    assert_eq!([s.cap(0), s.cap(9), s.cap(10), s.cap(19), s.cap(20), s.cap(21)], [5, 5, 5, 5, MAX_MONEY, MAX_MONEY]);
+    assert_eq!(CapSchedule::new(&[]), Err(ScheduleError::Empty));
+    assert_eq!(CapSchedule::new(&[(1, 5)]), Err(ScheduleError::FirstHeight));
+    assert_eq!(CapSchedule::new(&[(0, 5), (0, 6)]), Err(ScheduleError::Height(1)));
+    assert_eq!(CapSchedule::new(&[(0, 5), (9, 6), (8, 7)]), Err(ScheduleError::Height(2)));
+    assert_eq!(CapSchedule::new(&[(0, 5), (9, 4)]), Err(ScheduleError::CapFalls(1)));
+    assert_eq!(CapSchedule::new(&[(0, MAX_MONEY + 1)]), Err(ScheduleError::CapRange(0)));
+}
+
+proptest! {
+    #![proptest_config(cfg(400))]
+
+    /// §13.3.6: any list is accepted exactly when it meets the five conditions; an
+    /// accepted schedule's lookup is monotone in the height and is the brute-force scan.
+    #[test]
+    fn cap_schedule_matches_its_definition(raw in prop::collection::vec((0u32..40, 0u64..=MAX_MONEY + 2), 0..6), sorted in any::<bool>(), h in 0u32..60) {
+        let mut e = raw.clone();
+        if sorted { e.sort(); if let Some(x) = e.first_mut() { x.0 = 0; } }
+        let ok = !e.is_empty() && e[0].0 == 0 && e.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1) && e.iter().all(|x| x.1 <= MAX_MONEY);
+        match CapSchedule::new(&e) {
+            Ok(s) => {
+                prop_assert!(ok);
+                let want = e.iter().filter(|x| x.0 <= h).last().unwrap().1;
+                prop_assert_eq!(s.cap(h), want);
+                prop_assert!(s.cap(h) <= s.cap(h + 1));
+            }
+            Err(_) => prop_assert!(!ok),
+        }
+    }
+
+    /// §13.3.2 rule DR and the turnstile (SPEC-228): over any transfers within the money
+    /// range and any cap, B stays in [0, MAX_MONEY], D in [-MAX_MONEY, MAX_MONEY], B_0 - D is
+    /// B, the rule DR never refuses what the turnstile accepts, a withdrawal is never refused
+    /// or skipped by the cap, and B never passes a cap it started under.
+    #[test]
+    fn pool_steps_stay_in_range(b0 in 0u64..=MAX_MONEY, cap in 0u64..=MAX_MONEY, ts in prop::collection::vec((any::<bool>(), 0u8..3, 0u64..=MAX_MONEY, 0u64..1_048_576), 0..8), near in any::<bool>()) {
+        let ts: Vec<PoolTransfer> = ts.into_iter().map(|(leaf, kind, v, fee)| {
+            let v = if near { v % 4_000_000 } else { v };
+            PoolTransfer { leaf, vb_in: if kind == 1 { v } else { 0 }, vb_out: if kind == 2 { v } else { 0 }, fee }
+        }).collect();
+        let (mut b, mut d) = (b0, 0i64);
+        for t in &ts {
+            let debit = transfer_debit(t.vb_in, t.vb_out, t.fee);
+            let after = b as i128 - debit;
+            let step = pool_step(b, d, debit, t.vb_in > t.vb_out, cap, t.leaf);
+            match step {
+                PoolStep::Applied { balance, debit: run } => {
+                    prop_assert!(balance <= MAX_MONEY && run.unsigned_abs() <= MAX_MONEY);
+                    prop_assert_eq!(b0 as i128 - run as i128, balance as i128);
+                    prop_assert!(t.vb_in <= t.vb_out || balance <= cap);
+                    b = balance;
+                    d = run;
+                }
+                PoolStep::SkipCap => prop_assert!(!t.leaf && t.vb_in > t.vb_out && after > cap as i128),
+                PoolStep::ValueCap => { prop_assert!(t.leaf && t.vb_in > t.vb_out && after > cap as i128 && after <= MAX_MONEY as i128); break; }
+                // The turnstile alone decides: DR adds no refusal.
+                PoolStep::Turnstile => { prop_assert!(after < 0 || after > MAX_MONEY as i128); break; }
+            }
+        }
+        let r = pool_block(cap, b0, &ts);
+        if r.invalid.is_none() { prop_assert_eq!((r.balance, r.debit), (b, d)); prop_assert!(b0 > cap || r.balance <= cap); }
     }
 }
 
@@ -810,135 +677,6 @@ proptest! {
     }
 }
 
-/// O-4 (SPEC-148) with O-5's fix (SPEC-156): every block pays out at most
-/// `kf = floor(Kf / OUTFLOW_WINDOW)` of fee income, so a window pays at most `Kf`;
-/// what a block does not pay goes to the canary reserve, and the miner's and
-/// hosts' parts add up to what is paid.
-#[test]
-fn fee_outflow_pays_at_most_kf_a_block_and_kf_a_window() {
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kf = fee_budget(k);
-    let kb = fee_budget_per_block(kf);
-    assert!(kb as u128 * OUTFLOW_WINDOW as u128 <= kf as u128);
-    let mut x = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-    for _ in 0..50 {
-        let mut paid = 0u64;
-        let mut total_income = 0u128;
-        let mut to_reserve = 0u128;
-        for _ in 0..OUTFLOW_WINDOW {
-            let fees = next() % if next() % 2 == 0 { 2_000_000_000_000 } else { 120_000_000 };
-            let income = fees - fees * CANARY_RESERVE_PERMILLE / 1000;
-            let h1 = income / 2 * (next() % 2);
-            let owed = [h1, (income - h1) / 3];
-            let r = fee_outflow_0_4_1(fees, &owed, kb);
-            assert_eq!(r.paid, r.income.min(kb));
-            assert_eq!(r.miner + r.hosts.iter().sum::<u64>(), r.paid);
-            for (h, o) in r.hosts.iter().zip(owed) {
-                assert!(*h <= o);
-            }
-            paid += r.paid;
-            total_income += r.income as u128;
-            to_reserve += r.over_budget as u128;
-        }
-        assert!(paid <= kf);
-        assert_eq!(total_income, paid as u128 + to_reserve);
-    }
-}
-
-/// O-5 (SPEC-156): what one block's miner is paid does not depend on what any
-/// earlier block of the window paid, so the first miner cannot spend later
-/// miners' budget; under 0.4's window counter it could.
-#[test]
-fn o5_no_block_spends_another_blocks_fee_budget() {
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kf = fee_budget(k);
-    let kb = fee_budget_per_block(kf);
-    let honest = 100 * BASE_FEE;
-    let own = 2 * (kf + kf / 49);
-    let alone = fee_outflow_0_4_1(honest, &[], kb).paid;
-    // Block 0's miner adds its own fees; block 1 is paid as if alone.
-    let _ = fee_outflow_0_4_1(honest + own, &[], kb);
-    assert_eq!(fee_outflow_0_4_1(honest, &[], kb).paid, alone);
-    assert!(alone > 0);
-    // 0.4: block 0 pays itself the whole window budget and block 1 gets nothing.
-    let x0 = fee_outflow_0_4_1(honest + own, &[], u64::MAX).income;
-    let p0 = fee_paid_0_4(x0, kf, 0);
-    assert_eq!(p0, kf);
-    assert_eq!(fee_paid_0_4(fee_outflow_0_4_1(honest, &[], u64::MAX).income, kf, p0), 0);
-}
-
-/// §13.3.5 (SPEC-158): honest bundled transfers at `BASE_FEE` reach the block's
-/// fee budget above 581 a block at the provisional values; the leaf route never.
-#[test]
-fn fee_budget_thresholds_at_provisional_values() {
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kb = fee_budget_per_block(fee_budget(k));
-    let at = |n: u64, f: u64| fee_outflow_0_4_1(n * f, &[], kb);
-    assert_eq!(at(581, BASE_FEE).over_budget, 0);
-    assert!(at(582, BASE_FEE).over_budget > 0);
-    assert_eq!(at(72, 8 * BASE_FEE).over_budget, 0);
-    assert!(at(73, 8 * BASE_FEE).over_budget > 0);
-    assert_eq!(at(2, 8 * BASE_FEE + LEAF_PROOF_FEE).over_budget, 0);
-}
-
-/// SPEC-167 (option (v), the lead architect's ruling): a block's fee income above
-/// `kf` is paid up to `af` more, never beyond the room the gross cap has left, and
-/// that excess is counted to `G`; the part within `kf` is as under 0.4.1 whatever
-/// `G` holds. Over a window, withdrawals and excess together stay within `K` and
-/// the base part within `Kf`: the forger's bound `K + Kf` is unchanged.
-#[test]
-fn v_fee_excess_counted_to_g_within_k() {
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kf = fee_budget(k);
-    let kb = fee_budget_per_block(kf);
-    let af = fee_excess_per_block(k);
-    assert_eq!(af, (k * OUTFLOW_FEE_EXCESS_PERMILLE / 1000) / OUTFLOW_WINDOW as u64);
-    let mut x = 0x2545_f491_4f6c_dd1du64;
-    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-    for _ in 0..40 {
-        let (mut g, mut base_sum, mut excess_sum, mut withdrawn) = (0u64, 0u64, 0u64, 0u64);
-        for _ in 0..OUTFLOW_WINDOW {
-            // withdrawals of the block, counted to G while they fit (the rest would queue)
-            let w = next() % (k / 300);
-            if g + w <= k { g += w; withdrawn += w; }
-            let fees = next() % if next() % 2 == 0 { 1_000_000_000 } else { 60_000_000 };
-            let g0 = g;
-            let r = fee_outflow(fees, &[], kb, af, k, &mut g);
-            assert_eq!(r.base, r.income.min(kb));
-            assert_eq!(r.base, fee_outflow_0_4_1(fees, &[], kb).paid);
-            assert_eq!(r.excess, (r.income - r.base).min(af).min(k - g0));
-            assert_eq!(g, g0 + r.excess);
-            assert_eq!(r.paid, r.base + r.excess);
-            assert_eq!(r.paid + r.over_budget, r.income);
-            base_sum += r.base;
-            excess_sum += r.excess;
-            assert!(g <= k);
-        }
-        assert!(base_sum <= kf);
-        assert!(withdrawn + excess_sum <= k);
-        assert!(excess_sum <= k * OUTFLOW_FEE_EXCESS_PERMILLE / 1000);
-    }
-    // With G full, nothing above kf is paid.
-    let mut g = k;
-    assert_eq!(fee_outflow(10 * kb, &[], kb, af, k, &mut g).paid, kb);
-}
-
-/// SPEC-167 at the provisional values: with room under the gross cap a block is
-/// paid in full up to 1,743 bundled transfers at `BASE_FEE` (581 within `kf`),
-/// and a full block (4,345) is paid `kf + af` = 170,898,436 zatoshi.
-#[test]
-fn v_fee_pay_at_provisional_values() {
-    let (k, _) = outflow_caps(RATCHET_C0);
-    let kb = fee_budget_per_block(fee_budget(k));
-    let af = fee_excess_per_block(k);
-    let at = |n: u64| { let mut g = 0; fee_outflow(n * BASE_FEE, &[], kb, af, k, &mut g) };
-    assert_eq!(at(1_743).over_budget, 0);
-    assert!(at(1_744).over_budget > 0);
-    assert_eq!(at(4_345).paid, 170_898_436);
-    assert_eq!(kb + af, 170_898_436);
-}
-
 /// A-2 (SPEC-159): the wallet decides "dropped" from the chain it follows, never
 /// from a mempool. The models' trace: a transfer anchored at a block that a
 /// reorganisation replaced (same height, another hash) is dropped at once, even
@@ -973,68 +711,6 @@ fn a1_forgery_window_in_honest_blocks() {
     assert_eq!((fw(3, 2), fw(3, 0)), (4, 2));
 }
 
-/// R-1 (SPEC-163): a canary claim is valid only under the `BRANCH_ID` of its block, and
-/// a record is cleared only at a network upgrade, which changes the identifier: every
-/// claim held from before an upgrade is refused after it, a replay of a fired claim
-/// included, and a stale claim can never freeze the pool beside a genuine claim of the
-/// other system. The clear re-arms the canary for the replacing system. Without the rule
-/// (the models' `ignore`) the stale claim pauses again or freezes.
-#[test]
-fn r1_upgrade_refuses_every_claim_held_from_before_it() {
-    let (b0, b1) = (BRANCH_ID, BRANCH_ID + 1);
-    for rule in [ReleaseRule::Branch, ReleaseRule::Unenforced] {
-        let mut st = CanaryUpgrades::new(b0, 2, 1, rule);
-        assert_eq!(st.claim(1, 0, 0, b0), Ok(CanaryEffect::Pause));
-        assert_eq!(st.upgrade(2, b1, [true, false]), [true, false]);
-        let fresh = st.branch;
-        assert_eq!(st.claim(2, 1, 1, fresh), Ok(CanaryEffect::Pause));
-        let replay = st.claim(2, 0, 0, b0);
-        match rule {
-            ReleaseRule::Branch => { assert_eq!(replay, Err(ClaimReject::Branch)); assert!(!st.frozen); }
-            _ => { assert_eq!(replay, Ok(CanaryEffect::Freeze)); assert!(st.frozen); }
-        }
-    }
-    // Every held claim, at every anchor and height, is refused after an upgrade under the rule.
-    for clear in [[false, false], [true, false], [false, true], [true, true]] {
-        for a in 0u32..40 {
-            for h in a + 1..a + 40 {
-                let mut st = CanaryUpgrades::new(b0, ANCHOR_WINDOW, PAUSE_BLOCKS, ReleaseRule::Branch);
-                st.upgrade(1, b1, clear);
-                for s in 0..2 {
-                    assert!(st.claim(h + 1, s, a, b0).is_err());
-                }
-            }
-        }
-    }
-    // The clear re-arms: a claim of the replacing system after the clear pauses again.
-    let mut st = CanaryUpgrades::new(b0, ANCHOR_WINDOW, PAUSE_BLOCKS, ReleaseRule::Branch);
-    assert!(st.claim(1_000, 0, 992, b0).is_ok());
-    assert_eq!(st.claim(1_010, 0, 992, b0), Err(ClaimReject::AcceptedBefore));
-    st.upgrade(1_100, b1, [true, false]);
-    assert_eq!(st.claim(1_200, 0, 1_184, b1), Ok(CanaryEffect::Pause));
-    assert_eq!(st.pause_end, 1_200 + PAUSE_BLOCKS + 1);
-}
-
-/// SPEC-164: re-arming at each clear keeps every unfired canary's claim payable from
-/// the reserve, the upgrade funding at most `BOUNTY_AT_CLAIM` a re-armed canary.
-#[test]
-fn reserve_rearm_keeps_every_unfired_claim_payable() {
-    let mut x = 0x1234_5678_9abc_def1u64;
-    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-    for _ in 0..200 {
-        let mut r = CanaryReserve::default();
-        for _ in 0..40 {
-            match next() % 4 {
-                0 => { let _ = r.pay_claim(CANARY_CLAIM_MIN + next() % (BOUNTY_AT_CLAIM - CANARY_CLAIM_MIN + 1)); }
-                1 if r.unfired < 4 => { let f = r.rearm(); assert!(f <= BOUNTY_AT_CLAIM); }
-                2 => { r.pay_deferred(next()); }
-                _ => { r.accrue(next() % 1_000_000_000); }
-            }
-            assert!(r.balance >= r.unfired as u64 * BOUNTY_AT_CLAIM);
-        }
-    }
-}
-
 /// A-3 (SPEC-165): a transfer the wallet waits on that is valid for the next block and
 /// in no mempool is submitted again; the payment is made again only when every
 /// transfer made for it is dropped.
@@ -1056,50 +732,6 @@ fn a3_wallet_resubmits_and_remakes_only_when_every_version_dropped() {
     assert!(!payment_remake(&[t1, t2], ha + 20));
     assert!(payment_remake(&[t1x, t2], ha + 20));
     assert!(!payment_remake(&[], ha + 20));
-}
-
-/// M-1 and M-2 (SPEC-170, SPEC-171): the maturity-doubling trigger reads what was counted
-/// to `G` in the `OUTFLOW_WINDOW` blocks before the output's block, less the fee excess
-/// counted in them; the output's own block is not read; a served queue entry is read at
-/// its serving block. The models' M-1 trace: 0.4.2's reading doubles, 0.4.3's does not.
-#[test]
-fn m1_m2_maturity_trigger_reads_the_blocks_before_less_the_excess() {
-    let bo = |counted, excess| BlockOutflow { counted, excess };
-    // The models' trace (units: window 2, permille 50, M 1, B 56 at block 2).
-    let bl = [bo(0, 0), bo(3, 2)];
-    assert_eq!((trigger_outflow(&bl, 0, 2, 2), trigger_outflow_0_4_2(&bl, 0, 2, 2)), (1, 3));
-    assert_eq!(maturity_blocks_with(trigger_outflow(&bl, 0, 2, 2), 56, 50, 1), 1);
-    assert_eq!(maturity_blocks_with(trigger_outflow_0_4_2(&bl, 0, 2, 2), 56, 50, 1), 2);
-    // Boundaries: a block's outflow is read by the next OUTFLOW_WINDOW blocks, not by itself.
-    let mut bl = vec![bo(0, 0); 1_300];
-    bl[10] = bo(7, 0);
-    assert_eq!(trigger_outflow(&bl, 0, 10, OUTFLOW_WINDOW), 0);
-    assert_eq!(trigger_outflow_own_block(&bl, 0, 10, OUTFLOW_WINDOW), 7);
-    assert_eq!(trigger_outflow(&bl, 0, 11, OUTFLOW_WINDOW), 7);
-    assert_eq!(trigger_outflow(&bl, 0, 10 + OUTFLOW_WINDOW, OUTFLOW_WINDOW), 7);
-    assert_eq!(trigger_outflow(&bl, 0, 11 + OUTFLOW_WINDOW, OUTFLOW_WINDOW), 0);
-    // The excess alone never reaches the trigger; withdrawals still do.
-    let full: Vec<BlockOutflow> = (0..OUTFLOW_WINDOW).map(|_| bo(113_932_291, 113_932_291)).collect();
-    assert_eq!(trigger_outflow(&full, 0, OUTFLOW_WINDOW, OUTFLOW_WINDOW), 0);
-    assert_eq!(maturity_blocks(trigger_outflow_0_4_2(&full, 0, OUTFLOW_WINDOW, OUTFLOW_WINDOW) as u64, 1_599_456_000_000), 2 * EXIT_MATURITY);
-    assert_eq!(maturity_blocks(trigger_outflow(&full, 0, OUTFLOW_WINDOW, OUTFLOW_WINDOW) as u64, 1_599_456_000_000), EXIT_MATURITY);
-}
-
-/// V-4 (SPEC-174): the anchor-height floor alone (no change of `BRANCH_ID`) lets a claim
-/// held from before the upgrade fire, so it is not sufficient; the rule of SPEC-163 refuses it.
-#[test]
-fn v4_anchor_floor_alone_lets_held_claims_fire() {
-    let (b0, b1) = (BRANCH_ID, BRANCH_ID + 1);
-    let mut st = CanaryUpgrades::new(b0, 2, 1, ReleaseRule::AnchorFloor);
-    assert_eq!(st.claim(1, 0, 0, b0), Ok(CanaryEffect::Pause));
-    st.upgrade(2, b1, [true, false]);
-    assert_eq!(st.branch, b0);
-    assert_eq!(st.claim(3, 1, 2, b0), Ok(CanaryEffect::Pause));
-    assert_eq!(st.claim(3, 0, 2, b0), Ok(CanaryEffect::Freeze));
-    let mut st = CanaryUpgrades::new(b0, 2, 1, ReleaseRule::Branch);
-    assert_eq!(st.claim(1, 0, 0, b0), Ok(CanaryEffect::Pause));
-    st.upgrade(2, b1, [true, false]);
-    assert_eq!(st.claim(3, 0, 2, b0), Err(ClaimReject::Branch));
 }
 
 /// A-4 (SPEC-173): re-making is judged transfer by transfer; a transfer of the payment on
@@ -1290,5 +922,125 @@ proptest! {
         let n = v[0];
         v.splice(0..1, [0xfd, n, 0]);
         prop_assert_eq!(Bundle::decode(&x.encode()), Err(BundleError::Vout));
+    }
+}
+
+/// Rule B1b (§15.6, SPEC-234): a bundle's txid in the same block or in the 95
+/// blocks before it makes the block invalid; a leaf's txid is not this rule's.
+#[test]
+fn b1b_bundle_mined_once() {
+    use std::collections::BTreeMap;
+    use yugen_ref::block::bundle_once;
+    let t = |n: u32| b32("b1b", n);
+    let h = 5_000u32;
+    let none = BTreeMap::new();
+    assert_eq!(BUNDLE_ONCE_WINDOW, 95);
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(2), true)], &none), Ok(()));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(1), true)], &none), Err(2));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), false), (t(1), true)], &none), Err(2));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), false), (t(1), false)], &none), Ok(()));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(1), false)], &none), Ok(()));
+    for (back, dup) in [(1u32, true), (50, true), (95, true), (96, false), (500, false)] {
+        let chain: BTreeMap<u32, Vec<B32>> = [(h - back, vec![t(1)])].into_iter().collect();
+        let r = bundle_once(h, &[(t(0), false), (t(2), true), (t(1), true)], &chain);
+        assert_eq!(r, if dup { Err(2) } else { Ok(()) }, "copy {back} blocks earlier");
+    }
+    // A block at the chain's height or above it is not read.
+    let chain: BTreeMap<u32, Vec<B32>> = [(h, vec![t(1)]), (h + 1, vec![t(1)])].into_iter().collect();
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true)], &chain), Ok(()));
+    // The window clipped at height 0.
+    let chain: BTreeMap<u32, Vec<B32>> = [(0, vec![t(1)])].into_iter().collect();
+    assert_eq!(bundle_once(40, &[(t(0), false), (t(1), true)], &chain), Err(1));
+    assert_eq!(bundle_once(0, &[(t(0), false), (t(1), true)], &chain), Ok(()));
+}
+
+/// SPEC-235 (§15.6 S2 as ycashd decides it): a provably unspendable output is
+/// never created, a record output included, so a deposit naming it is skipped; a
+/// coinbase coin and a coin of the same block are skipped in a bundle (a leaf spends
+/// both); a coin of another script kind fails an applied deposit, never a skipped one.
+#[test]
+fn s2_unspendable_coinbase_same_block_and_coin_kind() {
+    assert!(script_unspendable(&[0x6a]) && script_unspendable(&[0x6a, 0x01, 0x00]) && script_unspendable(&vec![0x51; MAX_SCRIPT_SIZE + 1]));
+    assert!(!script_unspendable(&[]) && !script_unspendable(&vec![0x51; MAX_SCRIPT_SIZE]) && !script_unspendable(&[0x51, 0x6a]));
+    let g = 1_000_000_000u64;
+    let env = Env { h: 5_000, cap: 1_000 * g };
+    let nfv = |n: u32| b32("s2t-nf", n);
+    let t0 = |a: u32| TView { nf: [nfv(a), nfv(a + 1)], fee: BASE_FEE, class_fee: BASE_FEE, vb_in: 0, vb_out: 0, vin: vec![], vout: vec![], vout_scripts: vec![] };
+    let o = |n: u32| Outpoint { txid: b32("s2t-coin", n), index: 0 };
+    let dep = |a: u32, c: u32, v: u64| TView { vb_in: v, vin: vec![InView { prevout: o(c), sig_ok: true }], ..t0(a) };
+    // A withdrawal whose outputs are OP_RETURN, 10,001 bytes, 10,000 bytes and P2PKH: two are created.
+    let p2pkh = [&[0x76u8, 0xa9, 0x14][..], &[7u8; 20][..], &[0x88, 0xac]].concat();
+    let mut pool = Pool { balance: 100 * g, ..Pool::default() };
+    let w = TView { vb_out: 4 * g, vout: vec![g; 4], vout_scripts: vec![vec![0x6a], vec![0x51; MAX_SCRIPT_SIZE + 1], vec![0x51; MAX_SCRIPT_SIZE], p2pkh], ..t0(10) };
+    let txid = b32("s2t-w", 0);
+    let c = connect_bundle(&mut pool, &Env { h: 4_999, ..env }, &BView { txid, tree: Node::sub(1, vec![]), transfers: vec![w] }).unwrap();
+    assert_eq!(c.undo.created.iter().map(|x| x.index).collect::<Vec<_>>(), vec![2, 3]);
+    assert!(!pool.utxos[&Outpoint { txid, index: 2 }].deposit_ok && pool.utxos[&Outpoint { txid, index: 3 }].deposit_ok);
+    let at = |i: u32| TView { vb_in: g, vin: vec![InView { prevout: Outpoint { txid, index: i }, sig_ok: true }], ..t0(20 + 2 * i) };
+    let run = |pool: &Pool, ts: Vec<TView>| connect_bundle(&mut pool.clone(), &env, &BView { txid: b32("s2t-b", 0), tree: Node::sub(ts.len() as u8, vec![]), transfers: ts }).map(|c| c.verdicts);
+    assert_eq!(run(&pool, vec![at(0), at(1), at(3)]), Ok(vec![Verdict::SkipInput, Verdict::SkipInput, Verdict::Applied]));
+    assert_eq!(run(&pool, vec![at(3), at(2)]), Err(Invalid::DepositCoin(1)));
+    // Coinbase (mature, immature), the same block, P2SH.
+    let mut p = Pool { balance: 100 * g, ..Pool::default() };
+    p.utxos.insert(o(1), Utxo { coinbase: true, ..Utxo::plain(g, 0) });
+    p.utxos.insert(o(2), Utxo { coinbase: true, ..Utxo::plain(g, 5_001) });
+    p.utxos.insert(o(3), Utxo { height: Some(5_000), ..Utxo::plain(g, 5_000) });
+    p.utxos.insert(o(4), Utxo { deposit_ok: false, ..Utxo::plain(g, 0) });
+    p.utxos.insert(o(5), Utxo { deposit_ok: false, ..Utxo::plain(2_000 * g, 0) });
+    assert_eq!(run(&p, vec![dep(0, 1, g), dep(2, 2, g), dep(4, 3, g), t0(6)]), Ok(vec![Verdict::SkipInput, Verdict::SkipInput, Verdict::SkipInput, Verdict::Applied]));
+    assert_eq!(run(&p, vec![t0(6), dep(0, 4, g)]), Err(Invalid::DepositCoin(1)));
+    assert_eq!(run(&p, vec![dep(0, 5, 2_000 * g), t0(6)]), Ok(vec![Verdict::SkipCap, Verdict::Applied]));
+    // A leaf spends a mature coinbase coin and a coin of the same block like any transaction.
+    for c in [1, 3] {
+        assert!(connect_leaf(&mut p.clone(), &env, b32("s2t-leaf", c), &TView { fee: BASE_FEE + LEAF_PROOF_FEE, ..dep(30, c, g) }).is_ok());
+    }
+}
+
+/// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"; CVE-2012-2459):
+/// `[cb, X, T, T]` has the root of `[cb, X, T]` and `[cb, T, T, T]` that of `[cb, T, T]`;
+/// the guard (every pair at every level, as ycashd) flags both and `[cb, X, T, T, Y, Z]`
+/// (body-replaceable), and not `[cb, T, T]` (B1b's verdict).
+#[test]
+fn merkle_guard_before_b1b() {
+    use std::collections::BTreeMap;
+    use yugen_ref::block::{block_shape, merkle_mutated_every_pair, merkle_root_mutated, sha256, ShapeClass};
+    assert_eq!(hex::encode(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(hex::encode(sha256(&[0u8; 64])), "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b");
+    let t = |n: u32| b32("merkle", n);
+    let (cb, x, tt) = (t(0), t(1), t(2));
+    let r = |l: &[B32]| merkle_root_mutated(l);
+    assert_eq!(r(&[cb]), (cb, false));
+    assert_eq!(r(&[cb, x, tt, tt]), (r(&[cb, x, tt]).0, true));
+    assert_eq!(r(&[cb, tt, tt, tt]), (r(&[cb, tt, tt]).0, true));
+    assert_eq!(r(&[cb, tt, tt]).1, false);
+    assert_eq!(r(&[cb, tt, x, tt]).1, false);
+    // A repeated inner pair: ycashd's guard tests every pair (consensus/merkle.cpp), so it is flagged.
+    let (y, z) = (t(3), t(4));
+    assert!(r(&[cb, x, tt, tt, y, z]).1 && merkle_mutated_every_pair(&[cb, x, tt, tt, y, z]));
+    let none = BTreeMap::new();
+    let b = |l: &[(B32, bool)]| block_shape(5_000, l, &none);
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true)]), (ShapeClass::ValidShape, None));
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true), (tt, true)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (tt, true), (tt, true)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (x, false), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
+    assert_eq!(b(&[(cb, false), (x, false), (y, false), (y, false)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true), (tt, true), (y, false), (z, false)]),
+               (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+}
+
+/// B1b's window is "mined at most once in a chain": a bundle's bytes fix its
+/// expiry `E = h_a + ANCHOR_WINDOW` (B1a), so every height at which its first
+/// anchor resolves to `h_a` (B2, §8.1) lies in `[E - 95, E]`, and two such heights
+/// differ by at most `BUNDLE_ONCE_WINDOW`.
+#[test]
+fn b1b_window_covers_every_height_a_bundle_is_valid_at() {
+    use yugen_ref::transfer::{anchor_slot, anchor_valid, expiry_height, resolve_anchor};
+    for ha in (ACTIVATION_HEIGHT..ACTIVATION_HEIGHT + 4 * ANCHOR_GRID * 256 + 64).step_by(ANCHOR_GRID as usize) {
+        let e = expiry_height(ha);
+        let valid: Vec<u32> = (ha..e + 200).filter(|&h| anchor_valid(ha, h) && resolve_anchor(anchor_slot(ha), h) == Some(ha) && h <= e).collect();
+        assert_eq!(valid.first(), Some(&(e - BUNDLE_ONCE_WINDOW)));
+        assert_eq!(valid.last(), Some(&e));
+        assert_eq!(valid.len() as u32, BUNDLE_ONCE_WINDOW + 1);
     }
 }

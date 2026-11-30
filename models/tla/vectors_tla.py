@@ -35,6 +35,10 @@ def seq(xs):
 
 
 def gen():
+    # Since specification 0.6.0 safety.json holds none of the kinds Vectors.tla computes (their
+    # rules are withdrawn); Vectors.tla and VectorsData.tla stay as the record of the 0.5.5 check.
+    sys.exit("vectors_tla.py: specification 0.6.0 removed the safety.json kinds that Vectors.tla checks; "
+             "nothing to generate (models/README.md, \"Specification 0.6.0\")")
     ver, vs = vectors.load()
     sets = {k: [] for k in ("IRs", "CVMs", "OCs", "BNTs", "FNFs", "EBs", "ETs", "STs", "BSs",
                             "FOs", "FOWs", "FTs", "FBs", "FBTs", "PCTs", "FWs", "FWTs", "WDs", "WTs",

@@ -6,7 +6,7 @@
 
 use crate::hash::{h, h48, hvar, Dom, B32, B48};
 use crate::params::*;
-use crate::safety::{bundle_pay, classify_withdrawal, BundlePay, Outflow};
+use crate::safety::{bundle_pay, pool_step, transfer_debit, BundlePay, PoolStep};
 use crate::statement::Public;
 use crate::transfer::{self, DecodeError, Transfer, TxContext, FLAG_CANARY_ANY, FLAG_PKG1, FLAG_PKG1_MEMO, FLAG_VB};
 use std::collections::{BTreeMap, BTreeSet};
@@ -928,13 +928,41 @@ pub fn recursion_canary_statement(branch_id: u32, network: u8, system: u8, vout:
 // ------------------------------------- connecting and disconnecting (§15.6)
 
 /// A transparent output as the model keeps it. `spendable_from` is the first
-/// height at which it may be spent; `u32::MAX` while it waits in the queue.
+/// height at which it may be spent (coinbase maturity; since 0.6.0 no Yugen
+/// rule locks an output). Since SPEC-235 (§15.6 S2, a statement of ycashd's
+/// behaviour): `height` is the height of the block that created it when the
+/// model created it (`None`: a coin of an earlier block given with the pool),
+/// `coinbase` marks a coinbase coin, and `deposit_ok` whether its script is
+/// P2PKH or `TX_PQPKH` (§15.5, `deposit_script_ok`). A provably unspendable
+/// output (`script_unspendable`) is never a `Utxo`: it is dropped when it is
+/// created, a bundle's record outputs included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Utxo {
     pub value: u64,
     pub spendable_from: u32,
+    pub height: Option<u32>,
+    pub coinbase: bool,
+    pub deposit_ok: bool,
 }
 
+impl Utxo {
+    /// A P2PKH or `TX_PQPKH` coin of an earlier block, not a coinbase coin.
+    pub fn plain(value: u64, spendable_from: u32) -> Utxo {
+        Utxo { value, spendable_from, height: None, coinbase: false, deposit_ok: true }
+    }
+}
+
+/// §15.6 S2 since SPEC-235 (ycashd: `CScript::IsUnspendable`, `src/script/script.h`):
+/// a script is provably unspendable when its first byte is `OP_RETURN` (`0x6a`)
+/// or it is longer than `MAX_SCRIPT_SIZE` (10,000 bytes). Such an output never
+/// enters the coins view (`CCoins::ClearUnspendable`).
+pub const MAX_SCRIPT_SIZE: usize = 10_000;
+pub fn script_unspendable(s: &[u8]) -> bool {
+    s.first() == Some(&0x6a) || s.len() > MAX_SCRIPT_SIZE
+}
+
+/// The pool. Since 0.6.0 (SPEC-226, SPEC-231) it holds no outflow totals, no
+/// queue and no pause, frozen or halt state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pool {
     pub nullifiers: BTreeSet<B32>,
@@ -942,32 +970,22 @@ pub struct Pool {
     pub commitments: u64,
     pub balance: u64,
     pub utxos: BTreeMap<Outpoint, Utxo>,
-    /// Gross and immediate outflow of the current window (§13.3.5).
-    pub gross: u64,
-    pub immediate: u64,
-    /// Queued withdrawals in order: the transaction, the transfer's output
-    /// indices and the amount.
-    pub queue: Vec<(B32, Vec<u32>, u64)>,
-    pub paused: bool,
-    pub frozen: bool,
-    /// The bundle-only halt (§13.3.11).
-    pub bundle_halt: bool,
 }
 
 impl Pool {
-    /// §13.3.2 since 0.3.4 (SPEC-127): the pool as the activation block leaves
-    /// it, before that block's transfers: the funded canary note appended as
-    /// leaf 0 and its value deposited, `B = CANARY_VALUE`.
+    /// §13.3.2 since 0.6.0 (SPEC-231): the pool as the activation block leaves
+    /// it, before that block's transfers: the constant `cm*` appended as leaf 0,
+    /// with no value behind it, and `B = 0`. (0.3.4 to 0.5.5: `B = CANARY_VALUE`.)
     pub fn at_activation() -> Pool {
-        Pool { commitments: 1, balance: crate::safety::pool_balance_at_activation(), ..Pool::default() }
+        Pool { commitments: 1, balance: 0, ..Pool::default() }
     }
 }
 
 /// One input of a deposit as rule B6 sees it. `sig_ok` is the result of
 /// script verification with the deposit digest (§15.5), which is outside this
-/// model; since 0.5.4 it is false also for a coin whose script fails
-/// `deposit_script_ok` and for a script signature that fails the added
-/// verification flags of §15.5.
+/// model; since 0.5.4 it is false also for a script signature that fails the
+/// added verification flags of §15.5. (Since SPEC-235 the coin's script kind is
+/// the coin's own `Utxo::deposit_ok`.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InView {
     pub prevout: Outpoint,
@@ -985,6 +1003,11 @@ pub struct TView {
     pub vin: Vec<InView>,
     /// Values of the transfer's transparent outputs.
     pub vout: Vec<u64>,
+    /// Since SPEC-235: the scripts of the outputs, one per value, or empty when
+    /// the model does not need them (every output then an ordinary P2PKH output).
+    /// An output whose script is provably unspendable is not created; its index
+    /// is still counted.
+    pub vout_scripts: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -995,24 +1018,22 @@ pub struct BView {
     pub transfers: Vec<TView>,
 }
 
-/// Chain values rule B6 reads: the height, `cap(h)`, the window's `K` and
-/// `Ks`, and the exit maturity in force.
+/// Chain values the pool rules read: the height and `cap(h)`, the pool cap in
+/// force at it (§13.3.6, `safety::CapSchedule::cap`).
 #[derive(Clone, Copy, Debug)]
 pub struct Env {
     pub h: u32,
     pub cap: u64,
-    pub k: u64,
-    pub ks: u64,
-    pub maturity: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Applied; a withdrawal carries its outflow class.
-    Applied(Option<Outflow>),
+    Applied,
     /// S1: a nullifier is already in the nullifier set.
     SkipNullifier,
-    /// S2: a transparent input is missing, spent or not yet spendable.
+    /// S2: a transparent input is missing, spent, provably unspendable (never
+    /// created) or not yet spendable; in a bundle also a coinbase coin, mature or
+    /// not, and a coin created in the same block (SPEC-216, SPEC-235).
     SkipInput,
     /// S3: the deposit would take the pool balance above `cap(h)`.
     SkipCap,
@@ -1020,22 +1041,25 @@ pub enum Verdict {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
-    Paused,
-    Frozen,
-    Halted,
-    /// The view is not one that rule B1 lets through.
+    /// The view is not one that rule B1 (a bundle) or §7.9 rules 1a to 1c (a
+    /// leaf) let through: a withdrawal whose outputs do not sum to its value
+    /// balance or that has an input, a deposit without an input.
     Malformed,
+    /// A coin of deposit `i` in a bundle has a script other than P2PKH or
+    /// `TX_PQPKH` (§15.5; ycashd `bad-yugen-bundle-deposit-coin`; SPEC-235).
+    DepositCoin(usize),
     /// A signature of transfer `i` does not verify.
     Signature(usize),
-    /// Inputs of deposit `i` do not equal `vb_in` plus its outputs.
+    /// Inputs of deposit `i` do not equal `vb_in` plus its outputs (B6; a leaf:
+    /// §7.9 rule 1c, `bad-yugen-leaf-deposit-balance`).
     DepositBalance(usize),
-    /// Transfer `i` would take the pool balance below zero.
-    PoolNegative(usize),
+    /// Transfer `i` would take the pool balance outside `[0, MAX_MONEY]` or the
+    /// block's running debit outside `[-MAX_MONEY, MAX_MONEY]` (§13.3.2, rule
+    /// DR): `bad-yugen-turnstile`. (To 0.5.5: `PoolNegative`, the lower bound only.)
+    Turnstile(usize),
     NoneApplied,
-    /// Since 0.3.1 (SPEC-99, model B-4): transfer `i` withdraws more than the
-    /// window's gross cap `K`; a failure in a bundle, not a skip.
-    AboveWindowCap(usize),
-    /// A leaf transfer that a bundle would skip is invalid (S1 to S3 as failures).
+    /// A leaf transfer that a bundle would skip is invalid (S1 to S3 as
+    /// failures; `Leaf(SkipCap)` is `bad-yugen-value-cap`).
     Leaf(Verdict),
 }
 
@@ -1048,9 +1072,6 @@ pub struct Undo {
     pub spent: Vec<(Outpoint, Utxo)>,
     pub created: Vec<Outpoint>,
     pub balance_before: u64,
-    pub gross_before: u64,
-    pub immediate_before: u64,
-    pub queue_len_before: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1058,86 +1079,96 @@ pub struct Connected {
     pub verdicts: Vec<Verdict>,
     /// Fees of the applied transfers.
     pub fees: u64,
+    /// Fees of the skipped transfers: not block fees (§13.3.2).
+    pub skipped_fees: u64,
     /// The provers' pay (§13.3.3 since 0.5.0): every record in preorder.
     pub pay: BundlePay,
     pub undo: Undo,
 }
 
-/// Rule B6 to B8 for one bundle, at its place in the block. The pool is left
-/// unchanged when the bundle is invalid.
+/// Rule B6 to B8 for one bundle that is the first Yugen transaction of its
+/// block (the running debit starts at 0). The pool is left unchanged when the
+/// bundle is invalid.
 pub fn connect_bundle(pool: &mut Pool, env: &Env, b: &BView) -> Result<Connected, Invalid> {
-    if pool.frozen {
-        return Err(Invalid::Frozen);
-    }
-    if pool.paused {
-        return Err(Invalid::Paused);
-    }
-    if pool.bundle_halt {
-        return Err(Invalid::Halted);
-    }
-    connect_transfers(pool, env, b, false)
+    connect_bundle_at(pool, env, b, &mut 0)
 }
 
-/// A leaf transfer (§13.3.2, §13.3.5): the rules of one transfer of a bundle,
-/// with every skip condition a failure, and unaffected by the bundle-only halt.
+/// Rule B6 to B8 for one bundle at its place in the block: `debit` is the
+/// block's running debit `D` (§13.3.2), advanced by every applied transfer and
+/// left unchanged when the bundle is invalid.
+pub fn connect_bundle_at(pool: &mut Pool, env: &Env, b: &BView, debit: &mut i64) -> Result<Connected, Invalid> {
+    connect_transfers(pool, env, b, false, debit)
+}
+
+/// A leaf transfer that is the first Yugen transaction of its block.
 pub fn connect_leaf(pool: &mut Pool, env: &Env, txid: B32, t: &TView) -> Result<Connected, Invalid> {
-    if pool.frozen {
-        return Err(Invalid::Frozen);
-    }
-    if pool.paused {
-        return Err(Invalid::Paused);
-    }
-    connect_transfers(pool, env, &BView { txid, tree: Node::sub(1, vec![]), transfers: vec![t.clone()] }, true)
+    connect_leaf_at(pool, env, txid, t, &mut 0)
 }
 
-fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool) -> Result<Connected, Invalid> {
+/// A leaf transfer (§7.9, §13.3.2, §13.3.6): the rules of one transfer of a
+/// bundle, with every skip condition a failure.
+pub fn connect_leaf_at(pool: &mut Pool, env: &Env, txid: B32, t: &TView, debit: &mut i64) -> Result<Connected, Invalid> {
+    connect_transfers(pool, env, &BView { txid, tree: Node::sub(1, vec![]), transfers: vec![t.clone()] }, true, debit)
+}
+
+fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool, debit: &mut i64) -> Result<Connected, Invalid> {
     let n = b.transfers.len();
     if n == 0 || b.tree.transfers() != n {
         return Err(Invalid::Malformed);
     }
     let mut p = pool.clone();
-    let mut undo = Undo {
-        applied: vec![],
-        nullifiers: vec![],
-        commitments: 0,
-        spent: vec![],
-        created: vec![],
-        balance_before: p.balance,
-        gross_before: p.gross,
-        immediate_before: p.immediate,
-        queue_len_before: p.queue.len(),
-    };
+    let mut run = *debit;
+    let mut undo = Undo { applied: vec![], nullifiers: vec![], commitments: 0, spent: vec![], created: vec![], balance_before: p.balance };
     let mut verdicts = Vec::with_capacity(n);
     let mut fee_of = vec![None; n];
+    let mut skipped_fees = 0u64;
     let mut out_index = 0u32;
     for (i, t) in b.transfers.iter().enumerate() {
         let first_out = out_index;
         out_index += t.vout.len() as u32;
+        // B1, and for a leaf §7.9 rules 1a to 1c: a transfer is a deposit with
+        // inputs or has none; a withdrawal's outputs sum to exactly its value
+        // balance (SPEC-219), and a transfer without a value balance has none.
         if (t.vb_in > 0 && t.vb_out > 0) || (t.vb_in > 0) != !t.vin.is_empty() || t.nf[0] == t.nf[1] {
             return Err(Invalid::Malformed);
         }
-        // B-4: a withdrawal above the window's K could never be served. K never
-        // falls while the pool runs, so the host checks it once: a failure.
-        if t.vb_out > env.k {
-            return Err(Invalid::AboveWindowCap(i));
+        if t.vb_in == 0 && t.vout.iter().map(|&v| v as u128).sum::<u128>() != t.vb_out as u128 {
+            return Err(Invalid::Malformed);
         }
+        let mut skip = None;
         // S1.
         if t.nf.iter().any(|x| p.nullifiers.contains(x)) {
+            skip = Some(Verdict::SkipNullifier);
+        }
+        // S2.
+        let coins: Vec<Option<Utxo>> = t.vin.iter().map(|x| p.utxos.get(&x.prevout).copied()).collect();
+        if skip.is_none() && coins.iter().any(|c| !matches!(c, Some(u) if u.spendable_from <= env.h)) {
+            skip = Some(Verdict::SkipInput);
+        }
+        // S2 in a bundle only (SPEC-216, SPEC-235): a coinbase coin, mature or not, and a
+        // coin created in this block; a leaf spends either like any transaction.
+        if skip.is_none() && !leaf && coins.iter().flatten().any(|u| u.coinbase || u.height.is_some_and(|x| x >= env.h)) {
+            skip = Some(Verdict::SkipInput);
+        }
+        // S3 for a bundled deposit, before anything that needs the inputs' coins
+        // and before the turnstile (§15.6); a leaf's cap is checked below.
+        let d = transfer_debit(t.vb_in, t.vb_out, t.fee);
+        let step = pool_step(p.balance, run, d, t.vb_in > 0, env.cap, leaf);
+        if skip.is_none() && step == PoolStep::SkipCap {
+            skip = Some(Verdict::SkipCap);
+        }
+        if let Some(v) = skip {
             if leaf {
-                return Err(Invalid::Leaf(Verdict::SkipNullifier));
+                return Err(Invalid::Leaf(v));
             }
-            verdicts.push(Verdict::SkipNullifier);
+            verdicts.push(v);
+            skipped_fees += t.fee;
             continue;
         }
-        // S2, then the checks that need the inputs' coins.
+        // The checks that need the inputs' coins (a deposit).
         if t.vb_in > 0 {
-            let coins: Vec<Option<Utxo>> = t.vin.iter().map(|x| p.utxos.get(&x.prevout).copied()).collect();
-            if coins.iter().any(|c| !matches!(c, Some(u) if u.spendable_from <= env.h)) {
-                if leaf {
-                    return Err(Invalid::Leaf(Verdict::SkipInput));
-                }
-                verdicts.push(Verdict::SkipInput);
-                continue;
+            if !leaf && coins.iter().any(|c| !c.unwrap().deposit_ok) {
+                return Err(Invalid::DepositCoin(i));
             }
             if t.vin.iter().any(|x| !x.sig_ok) {
                 return Err(Invalid::Signature(i));
@@ -1146,23 +1177,17 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool) -> Resul
             if sum_in != t.vb_in as u128 + t.vout.iter().map(|&v| v as u128).sum::<u128>() {
                 return Err(Invalid::DepositBalance(i));
             }
-        } else if t.vout.iter().map(|&v| v as u128).sum::<u128>() != t.vb_out as u128 {
-            return Err(Invalid::Malformed);
         }
-        // Turnstile, then S3.
-        let credit = p.balance as u128 + t.vb_in as u128;
-        let debit = t.vb_out as u128 + t.fee as u128;
-        if credit < debit {
-            return Err(Invalid::PoolNegative(i));
-        }
-        let after = (credit - debit) as u64;
-        if t.vb_in > 0 && after > env.cap {
-            if leaf {
-                return Err(Invalid::Leaf(Verdict::SkipCap));
+        // Turnstile and rule DR, then the cap for a leaf deposit.
+        let after = match step {
+            PoolStep::Applied { balance, debit } => {
+                run = debit;
+                balance
             }
-            verdicts.push(Verdict::SkipCap);
-            continue;
-        }
+            PoolStep::Turnstile => return Err(Invalid::Turnstile(i)),
+            PoolStep::ValueCap => return Err(Invalid::Leaf(Verdict::SkipCap)),
+            PoolStep::SkipCap => unreachable!(),
+        };
         // Apply.
         for x in &t.nf {
             p.nullifiers.insert(*x);
@@ -1174,34 +1199,22 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool) -> Resul
         for x in &t.vin {
             undo.spent.push((x.prevout, p.utxos.remove(&x.prevout).unwrap()));
         }
-        let class = if t.vb_out > 0 {
-            let c = classify_withdrawal(t.vb_out, p.gross, p.immediate, env.k, env.ks, SMALL_WITHDRAWAL_MAX);
-            match c {
-                Outflow::Immediate => {
-                    p.gross += t.vb_out;
-                    p.immediate += t.vb_out;
-                }
-                Outflow::Maturing => p.gross += t.vb_out,
-                Outflow::Queued => p.queue.push((b.txid, (first_out..out_index).collect(), t.vb_out)),
-            }
-            Some(c)
-        } else {
-            None
-        };
-        let from = match class {
-            Some(Outflow::Maturing) => env.h + env.maturity,
-            Some(Outflow::Queued) => u32::MAX,
-            // An immediate withdrawal, and the change of a deposit.
-            _ => env.h,
-        };
+        // Since 0.6.0 every output is an ordinary output, spendable from the
+        // next transaction: a withdrawal is not classified, delayed or queued.
+        // Since SPEC-235 a provably unspendable output is not created (its index is counted).
         for (j, &v) in t.vout.iter().enumerate() {
+            let script = t.vout_scripts.get(j);
+            if script.is_some_and(|x| script_unspendable(x)) {
+                continue;
+            }
             let o = Outpoint { txid: b.txid, index: first_out + j as u32 };
-            p.utxos.insert(o, Utxo { value: v, spendable_from: from });
+            let deposit_ok = script.map_or(true, |x| deposit_script_ok(x));
+            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h, height: Some(env.h), coinbase: false, deposit_ok });
             undo.created.push(o);
         }
         undo.applied.push(i);
         fee_of[i] = Some((t.fee, t.class_fee));
-        verdicts.push(Verdict::Applied(class));
+        verdicts.push(Verdict::Applied);
     }
     if undo.applied.is_empty() {
         return Err(Invalid::NoneApplied);
@@ -1210,7 +1223,8 @@ fn connect_transfers(pool: &mut Pool, env: &Env, b: &BView, leaf: bool) -> Resul
     let fees = pay.fees;
     assert!(pay.owed() <= fees);
     *pool = p;
-    Ok(Connected { verdicts, fees, pay, undo })
+    *debit = run;
+    Ok(Connected { verdicts, fees, skipped_fees, pay, undo })
 }
 
 /// Reverses exactly what the undo record lists (T-2): never a nullifier, an
@@ -1227,7 +1241,4 @@ pub fn disconnect_bundle(pool: &mut Pool, undo: &Undo) {
         pool.utxos.insert(*o, *u);
     }
     pool.balance = undo.balance_before;
-    pool.gross = undo.gross_before;
-    pool.immediate = undo.immediate_before;
-    pool.queue.truncate(undo.queue_len_before);
 }

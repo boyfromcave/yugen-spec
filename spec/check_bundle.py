@@ -55,6 +55,7 @@ BASE_FEE, LEAF_PROOF_FEE, MAX_MONEY = 100_000, 100 * LEAF_RESERVE // 1000, 2_100
 PKG, PKG_MEMO = 1674, 2186                       # §7.1 since 0.4: LE16(bucket) || ML-KEM-1024 package (1672 or 2184)
 FIXED = 232                                      # §7.1 since 0.4: cm_1, cm_2 at 48 bytes
 ACTIVATION_HEIGHT = 4096                         # §8.1 since 0.4 (SPEC-135), provisional
+ANCHOR_WINDOW = 96                               # §2, §8.1
 NF_STAR = hx(load("canary.json")[0]["nf"])
 
 class Reject(Exception): pass
@@ -107,6 +108,7 @@ def template_ok(s):                              # 15.2 since 0.5.0 (SPEC-203): 
     return (len(s) == 0 or (len(s) == 23 and s[:2] == b"\xa9\x14" and s[22] == 0x87)
             or (len(s) == 25 and s[:3] == b"\x76\xa9\x14" and s[23:] == b"\x88\xac")
             or (len(s) == 35 and s[0] == 0x20 and s[33] in (0x51, 0x52) and s[34] == 0xc2))
+def deposit_ok(s): return len(s) in (25, 35) and template_ok(s)   # 15.5 since 0.5.4: the coin of a deposit in a bundle
 RECORD_RUN_MAX = 5460                            # 0.5.1 (SPEC-211): the records of one full tree, 1,365 nodes of 4
 def dec_payees(r):                               # 15.2 since 0.5.1 (SPEC-213): LE16(count), then script_len || script, each a template, none twice
     n = int.from_bytes(r.take(2), "little")
@@ -411,50 +413,62 @@ def block_owed(pays):                            # P_s in first-paid order, with
     return out
 def papplied(a): return [None if x is None else (int(x[0]), int(x[1])) for x in a]
 
-def connect(pool, env, b, leaf=False):
-    if pool["frozen"]: return "Frozen"
-    if pool["paused"]: return "Paused"
-    if pool["bundle_halt"] and not leaf: return "Halted"
-    nfs = set(pool["nullifiers"]); utx = {(u["txid"], u["index"]): (int(u["value"]), u["spendable_from"]) for u in pool["utxos"]}
-    B, G, I = int(pool["balance"]), int(pool["gross"]), int(pool["immediate"]); queue = list(pool["queue"])
-    K, Ks, tau, h = int(env["k"]), int(env["ks"]), int(env["tau"]), env["h"]
-    verd, fees, undo = [], [], dict(applied=[], nullifiers=[], spent=[], created=[]); oi = 0; ncm = 0
+MAX_MONEY = 2_100_000_000_000_000
+# 15.6 B6 to B9 and, for a leaf, 7.9 rules 1a to 1c with 13.3.2 and 13.3.6, since 0.6.0 (free
+# movement): no pool state refuses a bundle (B0), no withdrawal is above a window cap or classified,
+# every output is spendable at once; S3 before the checks that need the inputs' coins and before the
+# turnstile; the turnstile with rule DR (D the block's running debit); the cap for a leaf deposit.
+# Since SPEC-235 (S2 as ycashd decides it): a coin is (value, spendable_from, height or None,
+# coinbase, deposit_ok); a provably unspendable output (OP_RETURN first, or more than 10,000 bytes)
+# is never created, a record output included; in a bundle a coinbase coin and a coin of the block
+# itself are skipped; a coin that is not P2PKH or TX_PQPKH fails an applied deposit (DepositCoin).
+def unspendable(script): return script[:1] == b"\x6a" or len(script) > 10_000
+def utxo_out(k, v):
+    d = dict(txid=k[0], index=k[1], value=str(v[0]), spendable_from=v[1])
+    if v[2] is not None: d["height"] = v[2]
+    if v[3]: d["coinbase"] = True
+    if not v[4]: d["deposit_ok"] = False
+    return d
+def connect(pool, env, b, leaf=False, D=0):
+    nfs = set(pool["nullifiers"]); utx = {(u["txid"], u["index"]): (int(u["value"]), u["spendable_from"], u.get("height"), u.get("coinbase", False), u.get("deposit_ok", True)) for u in pool["utxos"]}
+    B = int(pool["balance"]); h, cap = env["h"], int(env["cap"])
+    verd, fees, undo = [], [], dict(applied=[], nullifiers=[], spent=[], created=[]); oi = 0; ncm = 0; skipped = 0
+    if not b["transfers"]: return "Malformed"
     for i, t in enumerate(b["transfers"]):
         first = oi; outs = [int(x) for x in t["vout"]]; oi += len(outs)
         fee, vin_, vout_ = int(t["fee"]), int(t["vb_in"]), int(t["vb_out"])
-        if vout_ > K: return f"AboveWindowCap({i})"                          # since 0.3.1 (SPEC-99): a failure, checked before S1
-        if t["nf_1"] in nfs or t["nf_2"] in nfs:
-            if leaf: return "Leaf(SkipNullifier)"
-            verd.append("SkipNullifier"); fees.append(None); continue          # S1
+        if (vin_ > 0 and vout_ > 0) or (vin_ > 0) != bool(t["vin"]) or t["nf_1"] == t["nf_2"]: return "Malformed"   # B1; a leaf: rules 1a, 1b (no input in a withdrawal)
+        if vin_ == 0 and sum(outs) != vout_: return "Malformed"                 # B1; a leaf: rule 1b (SPEC-219), and no output without a value balance
+        skip = None
+        if t["nf_1"] in nfs or t["nf_2"] in nfs: skip = "SkipNullifier"         # S1
+        coins = [utx.get((x["txid"], x["index"])) for x in t["vin"]]
+        if skip is None and any(c is None or c[1] > h for c in coins): skip = "SkipInput"   # S2
+        if skip is None and not leaf and any(c[3] or (c[2] is not None and c[2] >= h) for c in coins): skip = "SkipInput"   # S2, a bundle: coinbase, same block
+        d = vout_ - vin_ + fee; after = B - d
+        if skip is None and vin_ > 0 and not leaf and after > cap: skip = "SkipCap"         # S3
+        if skip:
+            if leaf: return f"Leaf({skip})"
+            verd.append(skip); fees.append(None); skipped += fee; continue
         if vin_ > 0:
-            coins = [utx.get((x["txid"], x["index"])) for x in t["vin"]]
-            if any(c is None or c[1] > h for c in coins):
-                if leaf: return "Leaf(SkipInput)"
-                verd.append("SkipInput"); fees.append(None); continue     # S2
+            if not leaf and not all(c[4] for c in coins): return f"DepositCoin({i})"   # B6, the coin's script (15.5)
             if not all(x["sig_ok"] for x in t["vin"]): return f"Signature({i})"
-            if sum(c[0] for c in coins) != vin_ + sum(outs): return f"DepositBalance({i})"
-        if B + vin_ < vout_ + fee: return f"PoolNegative({i})"
-        after = B + vin_ - vout_ - fee
-        if vin_ > 0 and after > int(env["cap"]):
-            if leaf: return "Leaf(SkipCap)"
-            verd.append("SkipCap"); fees.append(None); continue                # S3
-        nfs |= {t["nf_1"], t["nf_2"]}; undo["nullifiers"] += [t["nf_1"], t["nf_2"]]; ncm += 2; B = after
+            if sum(c[0] for c in coins) != vin_ + sum(outs): return f"DepositBalance({i})"   # B6; a leaf: rule 1c (SPEC-220)
+        if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY): return f"Turnstile({i})"
+        if vin_ > 0 and leaf and after > cap: return "Leaf(SkipCap)"            # 13.3.6: bad-yugen-value-cap
+        nfs |= {t["nf_1"], t["nf_2"]}; undo["nullifiers"] += [t["nf_1"], t["nf_2"]]; ncm += 2; B = after; D += d
         for x in t["vin"]: del utx[(x["txid"], x["index"])]; undo["spent"].append([x["txid"], x["index"]])
-        cls, frm = None, h
-        if vout_ > 0:
-            if G + vout_ > K: cls, frm = "Queued", 0xffffffff; queue.append(dict(txid=b["txid"], outputs=list(range(first, oi)), amount=str(vout_)))
-            elif vout_ <= tau and I + vout_ <= Ks: cls = "Immediate"; G += vout_; I += vout_
-            else: cls, frm = "Maturing", h + env["maturity"]; G += vout_
-        for j, val in enumerate(outs): utx[(b["txid"], first + j)] = (val, frm); undo["created"].append([b["txid"], first + j])
-        undo["applied"].append(i); fees.append((fee, int(t["class_fee"]))); verd.append(f"Applied(Some({cls}))" if cls else "Applied(None)")
+        scripts = [hx(x) for x in t.get("vout_scripts", [])]
+        for j, val in enumerate(outs):
+            if scripts and unspendable(scripts[j]): continue
+            utx[(b["txid"], first + j)] = (val, h, h, False, deposit_ok(scripts[j]) if scripts else True); undo["created"].append([b["txid"], first + j])
+        undo["applied"].append(i); fees.append((fee, int(t["class_fee"]))); verd.append("Applied")
     if not undo["applied"]: return "NoneApplied"
     tot, pot, U, recs = bundle_pay(tree_from_json(b["tree"]), fees)
     owed = sum(r["pay"] for r in recs if r["script"])
     after = dict(nullifiers=sorted(nfs), commitments=str(int(pool["commitments"]) + ncm), balance=str(B),
-                 utxos=[dict(txid=k[0], index=k[1], value=str(v[0]), spendable_from=v[1]) for k, v in sorted(utx.items())],
-                 gross=str(G), immediate=str(I), queue=queue, paused=pool["paused"], frozen=False, bundle_halt=pool["bundle_halt"])
+                 utxos=[utxo_out(k, v) for k, v in sorted(utx.items())])
     undo["commitments"] = str(ncm)
-    return dict(verdicts=verd, fees=str(tot), pot=str(pot), u_total=str(U), owed=str(owed), miner=str(tot - owed), undo=undo, pool_after=after,
+    return dict(verdicts=verd, fees=str(tot), skipped_fees=str(skipped), pot=str(pot), u_total=str(U), owed=str(owed), miner=str(tot - owed), undo=undo, pool_after=after, D=D,
                 records=[dict(script=r["script"].hex(), slot=r["slot"], l=r["l"], f=str(r["f"]), w=r["w"], u=str(r["u"]), pay=str(r["pay"])) for r in recs])
 
 def weight(overhead, txs, R=LEAF_RESERVE, pmax=(LEAF_PROOF_MAX_A, LEAF_PROOF_MAX_B), RB=LEAF_BYTES_RESERVE):
@@ -477,59 +491,29 @@ def weight(overhead, txs, R=LEAF_RESERVE, pmax=(LEAF_PROOF_MAX_A, LEAF_PROOF_MAX
     if sum(t["bytes"] for t in heavy) > BMAX - RB: return "BundleBytes"                   # W5 since 0.3.1 (W-1)
     return "ok"
 
-# 13.3.2, 13.3.5, 13.3.8 since 0.3.1: a block of leaf transfers, bundles, released exit claims and a
-# freeze; queue service first (B-1), voiding credits B (B-2), every block's undo holds G, I and the
-# window (B-3), a withdrawal above K is invalid (B-4), a released claim is a withdrawal (O-1).
+# 13.3.2, 13.3.6 since 0.6.0: a block of leaf transfers and bundles in order, with the block's running
+# debit D carried from one item to the next; nothing changes when an item is invalid.
 def block_connect(st, env, items):
-    st = json.loads(json.dumps(st)); h, K, Ks, M = env["h"], int(env["k"]), int(env["ks"]), env["maturity"]
-    if env["window"] != st["window"]: st["gross"] = st["immediate"] = "0"; st["window"] = env["window"]
-    served = []
-    if not st["frozen"] and not st["paused"]:
-        while st["queue"] and int(st["gross"]) + int(st["queue"][0]["amount"]) <= K:
-            q = st["queue"].pop(0); st["gross"] = str(int(st["gross"]) + int(q["amount"])); served.append([q["txid"], q["amount"]])
-            for u in st["utxos"]:
-                if u["txid"] == q["txid"] and u["index"] in q["outputs"]: u["spendable_from"] = h + M
-    created = {(c[0], c[1]): c[2] for c in st["created"]}
-    classes, voided = [], 0
+    st = json.loads(json.dumps(st)); D = fees = skipped = 0
     for i, it in enumerate(items):
-        if isinstance(it, dict) and ("leaf" in it or "bundle" in it):
-            b = it["bundle"] if "bundle" in it else dict(txid=it["leaf"]["txid"], tree={"sub": {"count": 1, "records": ["", "", ""]}}, transfers=[it["leaf"]["transfer"]])
-            r = connect(st, env, b, leaf="leaf" in it)
-            if isinstance(r, str): return f"Item({i}, {r})"
-            pa = r["pool_after"]
-            for key in ("nullifiers", "commitments", "balance", "utxos", "gross", "immediate", "queue"): st[key] = pa[key]
-            for o in r["undo"]["created"]: created[(o[0], o[1])] = h
-            classes.append(r["verdicts"][0][len("Applied(Some("):-2] if "leaf" in it and r["verdicts"][0] != "Applied(None)" else None)
-        elif isinstance(it, dict) and "release" in it:
-            if st["frozen"]: return f"Item({i}, Frozen)"
-            a, tx = int(it["release"]["amount"]), it["release"]["txid"]
-            if a > K: return f"Item({i}, AboveWindowCap(0))"
-            if int(st["balance"]) < a: return f"Item({i}, PoolNegative(0))"
-            st["balance"] = str(int(st["balance"]) - a); G, I = int(st["gross"]), int(st["immediate"])
-            if G + a > K: cls, frm = "Queued", 0xffffffff; st["queue"].append(dict(txid=tx, outputs=[0], amount=str(a)))
-            elif a <= int(env["tau"]) and I + a <= Ks: cls, frm = "Immediate", h; st["gross"], st["immediate"] = str(G + a), str(I + a)
-            else: cls, frm = "Maturing", h + M; st["gross"] = str(G + a)
-            st["utxos"].append(dict(txid=tx, index=0, value=str(a), spendable_from=frm)); created[(tx, 0)] = h; classes.append(cls)
-        else:                                                                    # freeze
-            if st["frozen"]: return f"Item({i}, Frozen)"
-            keep = []
-            for u in st["utxos"]:
-                if (u["txid"], u["index"]) in created and u["spendable_from"] > h:
-                    st["balance"] = str(int(st["balance"]) + int(u["value"])); voided += int(u["value"])
-                    st["claims"].append([u["value"], created[(u["txid"], u["index"])]])
-                else: keep.append(u)
-            st["utxos"], st["queue"], st["frozen"] = keep, [], True; classes.append(None)
-    st["utxos"] = sorted(st["utxos"], key=lambda u: (u["txid"], u["index"]))
-    st["created"] = [[k[0], k[1], v] for k, v in sorted(created.items())]
-    return st, served, classes, voided
+        b = it["bundle"] if "bundle" in it else dict(txid=it["leaf"]["txid"], tree={"sub": {"count": 1, "records": ["", "", ""]}}, transfers=[it["leaf"]["transfer"]])
+        r = connect(st, env, b, leaf="leaf" in it, D=D)
+        if isinstance(r, str): return f"Item({i}, {r})"
+        st = r["pool_after"]; D = r["D"]; fees += int(r["fees"]); skipped += int(r["skipped_fees"])
+    return st, D, fees, skipped
 
-nc = 0
+nc = nonce = nshape = nmade = 0
+shapes = set()
 for v in load("bundle_rules.json"):
     if v["kind"] == "connect":
+        if "made_by" in v:                       # SPEC-235: the block that created the coins, then the pool it left
+            m = block_connect(v["made_by"]["pool"], v["made_by"]["env"], v["made_by"]["items"])
+            eq(m[0] if not isinstance(m, str) else m, v["pool"], "connect made_by " + v["name"]); nmade += 1
         got = connect(v["pool"], v["env"], v["bundle"])
         if isinstance(got, str): eq({"invalid": got}, v["result"], "connect " + v["name"])
         else:
-            for key in ("verdicts", "fees", "pot", "u_total", "records", "owed", "miner", "pool_after"): eq(got[key], v["result"][key], f"connect {v['name']}: {key}")
+            eq(None, v["result"].get("invalid"), "connect " + v["name"])
+            for key in ("verdicts", "fees", "skipped_fees", "pot", "u_total", "records", "owed", "miner", "pool_after"): eq(got[key], v["result"][key], f"connect {v['name']}: {key}")
             for key in ("applied", "nullifiers", "commitments", "spent", "created"): eq(got["undo"][key], v["result"]["undo"][key], f"undo {v['name']}: {key}")
             eq(int(got["miner"]) >= 0, True, "payouts within fees")
         nc += 1
@@ -541,13 +525,47 @@ for v in load("bundle_rules.json"):
                 if isinstance(r, str): eq(r, step["result"].get("invalid"), "block " + v["name"])
                 else:
                     eq(None, step["result"].get("invalid"), "block " + v["name"])
-                    stack.append(dict(balance=st["balance"], gross=st["gross"], immediate=st["immediate"], window=st["window"]))
-                    eq(stack[-1], step["result"]["undo"], "block undo " + v["name"])
-                    stack[-1] = st; st = r[0]
-                    eq([r[1], r[2], str(r[3])], [step["result"]["served"], step["result"]["classes"], step["result"]["voided"]], "block " + v["name"])
+                    eq(dict(balance=st["balance"]), step["result"]["undo"], "block undo " + v["name"])
+                    eq(int(st["balance"]) - r[1], int(r[0]["balance"]), "the balance falls by the running debit " + v["name"])
+                    stack.append(st); st = r[0]
+                    eq([str(r[1]), str(r[2]), str(r[3])], [step["result"]["running_debit"], step["result"]["fees"], step["result"]["skipped_fees"]], "block " + v["name"])
             else: st = stack.pop()
             eq(st, step["result"]["chain_after"], f"block state {v['name']}")
         nc += 1
+    elif v["kind"] == "leaf-connect":            # 7.9 rules 1b, 1c since 0.6.0 (SPEC-219, SPEC-220)
+        got = connect(v["pool"], v["env"], dict(txid=v["txid"], tree={"sub": {"count": 1, "records": ["", "", ""]}}, transfers=[v["transfer"]]), leaf=True)
+        if isinstance(got, str): eq({"invalid": got}, v["result"], "leaf " + v["name"])
+        else: eq(dict(fees=got["fees"], pool_after=got["pool_after"]), v["result"], "leaf " + v["name"])
+        nc += 1
+    elif v["kind"] == "bundle-once":             # 15.6 rule B1b since 0.6.0 (SPEC-234): a bundle txid mined once
+        W_ONCE = ANCHOR_WINDOW - 1; eq(v["window"], W_ONCE, "B1b window")
+        h, seen, bad = v["h"], [], None
+        near = {x for e in v["chain"] if h - W_ONCE <= e["height"] and e["height"] <= h - 1 for x in e["txids"]}
+        for i, tx in enumerate(v["block"]):
+            if tx["bundle"] and (tx["txid"] in seen or tx["txid"] in near): bad = i; break
+            seen.append(tx["txid"])
+        eq(["ok" if bad is None else "bad-yugen-bundle-duplicate", bad], [v["result"], v["index"]], "bundle once " + v["name"])
+        nonce += 1
+    elif v["kind"] == "block-shape":             # 15.6 "Mined once": the Merkle-mutation guard before B1b (CVE-2012-2459)
+        def merkle(ids, every=False):            # SHA-256d of each pair, an odd level pairs its last node with itself
+            lv, mut = list(ids), False
+            while len(lv) > 1:
+                n = len(lv)
+                mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))   # ycashd (consensus/merkle.cpp): every pair, every level
+                lv = [hashlib.sha256(hashlib.sha256(lv[i] + lv[min(i + 1, n - 1)]).digest()).digest() for i in range(0, n, 2)]
+            return (lv[0] if lv else bytes(32)), mut
+        ids = [hx(tx["txid"]) for tx in v["block"]]
+        root, mut = merkle(ids)
+        same = next((k for k in range(1, len(ids)) if merkle(ids[:k])[0] == root), None)
+        prior, bad = set(), None                 # B1b clause (a); the vector has no chain
+        for i, tx in enumerate(v["block"]):
+            if tx["bundle"] and tx["txid"] in prior: bad = i; break
+            prior.add(tx["txid"])
+        cls, why = (("invalid, body-replaceable", "bad-txns-duplicate") if mut else ("invalid, hash-level", "bad-yugen-bundle-duplicate") if bad is not None
+                    else ("valid-shape", None))
+        eq([root.hex(), mut, merkle(ids, True)[1], None if same is None else v["block"][:same], "ok" if bad is None else "bad-yugen-bundle-duplicate", bad, cls, why],
+           [v["merkle_root"], v["mutated"], v["mutated_every_pair"], v["same_root_as"], v["b1b"], v["b1b_index"], v["class"], v["reason_ycashd"]], "block shape " + v["name"])
+        shapes.add(cls); nshape += 1
     elif v["kind"] == "weight":
         eq(weight(v["overhead"], v["txs"]), v["result"], "weight " + v["name"])
     elif v["kind"] == "leaf-size":                                   # 16.2 since 0.3.4 (SPEC-132)
@@ -557,19 +575,21 @@ for v in load("bundle_rules.json"):
         eq(weight(v["overhead"], v["txs"], R=1_150_000, pmax=None, RB=17_456), v["result_0_3_3"], "leaf size under 0.3.3 " + v["name"])
         eq(v["leaf_reserve_0_3_3"], 1_150_000, "0.3.3 constant")
         eq(weight(v["overhead"], v["txs"], R=reserve(*L034), pmax=L034[:2], RB=L034[2]), v["result_0_3_4"], "leaf size under 0.3.4 " + v["name"])
+eq(nonce > 0, True, "bundle_rules.json holds bundle-once vectors (B1b)")
+eq(shapes, {"valid-shape", "invalid, hash-level", "invalid, body-replaceable"}, "bundle_rules.json holds block-shape vectors of every class")
 
 # 13.3.12 and 16.2 W5 since 0.5.0 (SPEC-204, SPEC-205): the coinbase record run and W5's coinbase term
 def block_run(v):
     pays = [bundle_pay(tree_from_json(b_["tree"]), papplied(b_["applied"])) for b_ in v["bundles"]]
     F = sum(x[0] for x in pays); owed = block_owed(pays)
-    x = F - F * 20 // 1000; p = min(x, int(v["kf_block"])); vals = [o[1] * p // x if x else 0 for o in owed]
+    vals = [o[1] for o in owed]                  # since 0.6.0 (SPEC-230): v_s = P_s, unscaled; the whole of F is fee income
     cbw = [0] * len(pays)
     for o, y in zip(owed, vals):
         if y > 0: cbw[o[2]] += 9 + len(o[0])
     run = [[o[0].hex(), str(y)] for o, y in zip(owed, vals) if y > 0]
-    eq([str(F), [[o[0].hex(), str(o[1]), o[2]] for o in owed], [str(y) for y in vals], str(p - sum(vals)), run, cbw],
+    eq([str(F), [[o[0].hex(), str(o[1]), o[2]] for o in owed], [str(y) for y in vals], str(F - sum(vals)), run, cbw],
        [v["fees"], v["owed"], v["values"], v["miner_income"], v["run"], v["coinbase_weight"]], "block run " + v["name"])
-    eq(sum(vals) * 1000 <= p * (1000 - 387), True, "the includer keeps at least 387 permille of p")
+    eq(sum(vals) * 1000 <= F * 600 and "kf_block" not in v, True, "the includer keeps at least 400 permille of the applied fees; no budget")
     return run
 def check_cb(outputs, run):
     if len(run) > RECORD_RUN_MAX: return "RecordsTooMany"
@@ -808,4 +828,4 @@ for v in load("host_index.json"):
         x = int.from_bytes(H(0x65, hx(v["ek"]) + le(v["epoch"], 4))[:4], "big")
         eq([x >> 16, x >> 24], [v["mailbox_bucket"], v["pkg_bucket"]], "mailbox bucket and its 8-bit prefix")
     else: eq(k, "a host-index kind this checker knows", "host-index kind")
-print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
+print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences ({nmade} with the block that made their coins), {nonce} bundle-once vectors, {nshape} block-shape vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
