@@ -155,7 +155,7 @@ of a coin a rule module tracks, of a coin created in the same block or of a coin
 primitive act or a vault or intent template makes the bundle invalid (§15.6). Node rules only; no
 circuit, encoding or vector changes.
 
-Version 0.6.0 is **free movement** (lead architect, 2026-11-30; SPEC-226 to SPEC-233, with SPEC-219
+Version 0.6.0 is **free movement** (lead architect, 2026-11-30; SPEC-226 to SPEC-234, with SPEC-219
 to SPEC-221): no rule limits, delays or locks value leaving the pool, and a holder moves out of
 Yugen as freely as out of Sapling. *Withdrawn:* the outflow rules of §13.3.5 (the gross cap `K` and
 its window, the immediate budget, maturity, the queue, the fee budgets) with both "above `K`"
@@ -168,7 +168,8 @@ in each network's consensus parameters, one entry of 1,000,000 YEC at activation
 block's running debit stays within the money range (rule DR, §13.3.2); the supply identity counts
 the pool (§13.3.2); a leaf withdrawal's outputs are exactly its value balance, a leaf deposit's
 inputs are its outputs plus the deposit, and a coinbase is never a Yugen transaction (§7.9 rules 1b
-and 1c, §13.3.12 rule CB-2); the coinbase claims all applied Yugen fees (§13.3.3); and §13.3.10
+and 1c, §13.3.12 rule CB-2); a bundle transaction is mined at most once in a chain (§15.6 rule B1b);
+the coinbase claims all applied Yugen fees (§13.3.3); and §13.3.10
 states what these rules guarantee and what they do not. Node rules only: **no circuit statement,
 encoding or hash changes.** The rules differ from those of every earlier version, so every network
 that ran one restarts from a new chain. The paragraphs above are the history of earlier versions and
@@ -1224,7 +1225,9 @@ In a block at height `h`, for each leaf transfer:
    fee is its transfer's `fee`. (SPEC-220)
 2. `anchor_slot` resolves to an anchor height `h_a` under §8.2.
 3. `nf_1 ≠ nf_2` (already enforced by decoding and by C0), and neither is in the nullifier set
-   (including earlier in the block, and including nullifiers added by exit reveals).
+   (including earlier in the block, and including nullifiers added by exit reveals). So a leaf
+   transaction is never mined twice in a chain; a bundle, in which a spent nullifier is a skip,
+   needs rule B1b (§15.6, SPEC-234).
 4. The transaction accounts `value_balance` (already within `[−MAX_MONEY, MAX_MONEY]` by §7.1)
    to the pool's turnstile and to its transparent value balance. At its place in the block the
    transfer's debit `d = value_balance + fee` is applied to the pool balance `B` and to the block's
@@ -2754,9 +2757,9 @@ means. Version 0.6.0 withdraws them (SPEC-226, SPEC-231): in exchange for free m
 time in which a break can be noticed and stopped, and items 4 and 5 are the cost.
 
 **What is checked.** `yugen-ref` (`bundle.rs`, `block.rs`, `safety.rs`), `vectors/bundle_rules.json`
-(kinds `connect` and `block-sequence`) and `vectors/safety.json` (kinds `pool-cap` and `host-fees`)
-fix the rules in force. The properties that hold of them: conservation of transparent plus pool
-value and a non-negative pool balance across reorganisations; the exact state (`B`, the tree length,
+(kinds `connect`, `block-sequence` and `bundle-once`) and `vectors/safety.json` (kinds `pool-cap`
+and `host-fees`) fix the rules in force. The properties that hold of them: conservation of
+transparent plus pool value and a non-negative pool balance across reorganisations; the exact state (`B`, the tree length,
 the nullifier set, the transparent outputs) restored by every disconnect; no nullifier un-spent by a
 disconnect; provers' pay within fees. The step 0.7 and step 0.13 models checked these among the
 properties of 0.5.5's larger rule set; they have not been re-run against 0.6.0's rules, and their
@@ -2858,12 +2861,12 @@ withdrawn rules is removed, 224 vectors of 30 kinds, namely `ratchet`, `outflow-
 `system-canaries`, `extraction-bound`, `extraction-trace`, `settlement`, `over-claim`,
 `incentive-region`, `fee-outflow`, `fee-outflow-window`, `fee-outflow-trace`, `fee-budget`,
 `fee-budget-trace`, `fee-fill`, `fee-excess-trace`; `host-fees` HF-8 is restated unscaled; the new
-kind `pool-cap` has 46 vectors); `bundle_rules.json` (63 → 73: the `connect` environment is `h` and
+kind `pool-cap` has 46 vectors); `bundle_rules.json` (63 → 92: the `connect` environment is `h` and
 `cap` only, a pool holds no window totals, queue or pause, frozen or halt state, a verdict is
 `Applied` with no class, a result carries `skipped_fees`; the cases of the withdrawn rules are
 removed or restated; the five `block-sequence` vectors are new; the new kind `leaf-connect` has 12
-vectors); `coinbase.json` and `weight.json` (the run unscaled, no `kf_block` field; `weight.json`
-17 → 16, the zero-scaled case gone). The other 22 files are byte for byte as at 0.5.5, the canary
+vectors, and the new kind `bundle-once` 19, for rule B1b); `coinbase.json` and `weight.json` (the
+run unscaled, no `kf_block` field; `weight.json` 17 → 16, the zero-scaled case gone). The other 22 files are byte for byte as at 0.5.5, the canary
 and exit files among them.
 Byte strings are lowercase hex; 64-bit and larger integers are decimal strings. The files are
 generated by `cargo run --release --bin yugen-vectors -- ../vectors` in `yugen-ref` and are
@@ -2893,7 +2896,7 @@ compared byte for byte by its test suite.
 | `canary.json` | 13.2 | the canary constants (reserved formats since 0.6.0: no canary claim is valid, SPEC-231) |
 | `safety.json` | 13.3 | since 0.6.0 two kinds. `host-fees` (13.3.3; since 0.5.1 per proof): HF-1 to HF-10, with HF-8 the run of a block, unscaled. `pool-cap` (13.3.6, 13.3.2; SPEC-227, SPEC-228), in two cases. Case `schedule`: `schedule` (entries `[height, cap]`), `well_formed`, `error` (`null`, or the reference's label of the first fault: `Empty`, `FirstHeight`, `Height(i)`, `CapFalls(i)`, `CapRange(i)`; the rule is `well_formed`, the label is informative) and, when well formed, `lookups` (`[h, cap(h)]` at heights below, at and above each entry). Case `block`: `schedule`, `h`, `cap` (the cap in force), `balance_before` (`B_0`), `transfers` (each `leaf`, `vb_in`, `vb_out`, `fee`), `steps` (per transfer up to the first that makes the block invalid: `debit` `d`, `result` `applied`, `skipped`, `bad-yugen-value-cap` or `bad-yugen-turnstile`, and `balance` and `running_debit` after the step), `result` (`valid`, `bad-yugen-value-cap` or `bad-yugen-turnstile`), `balance_after`, `running_debit` (`D` at the end; both as before the block when it is invalid), `fees` (the applied fees, claimable) and `skipped_fees` (not block fees). The blocks: a deposit to exactly 1,000,000 YEC and one zatoshi above it; a bundled deposit past the cap skipped and its fee kept apart; withdrawals with the pool at the cap and of the whole pool; one zatoshi above the balance; a withdrawal that makes room for a later deposit; the same deposit one block before a raise and at it, leaf and bundled; a cap of 21,000,000 YEC with a deposit to exactly `MAX_MONEY` and one zatoshi above (the turnstile, not the cap); the running debit at each end of its range and one past it; and two cases with the balance above the cap, which no chain reaches, fixing that the cap reads deposits only. All amounts are within §7.1's range and fees below `2^20`. (To 0.5.5 the file held the ratchet, outflow, maturity, pause, bounty, settlement, extraction, incentive-region and fee-budget kinds, removed with their rules.) |
 | `bundle.json` | 15, 16.1, 13.2.2 | bundles (anchor entries of 129 bytes with the block hash) with their encoding, per-transfer hash, public-input bytes and leaf digest, node digests and proof counts, `bstmt`, proof hashes and deposit digests; statements that MUST differ from a base statement (`statement-differs`); decoding rejections; since 0.4.9 the tree shape 4/4/5 (`tree-shape`: the full tree, a sixth level, a merge of 5 and a sub-bundle of 5; until 0.4.8 `tree-limits`); fees; recursion canary statements; since the review `leaf-binding` (`pi`, `lpi`, `E_A`'s 372-byte input and its output, `E_B`'s 44 words, for one leaf and with byte 32 or 47 of P1, `cm_1`, `cm_2`, P9 altered) and `anchor-below-activation` (a table slot that resolves only below the activation height, refused at B2) (S7); since 0.5.0 records on claimed merges and every payout template (`records-every-template`, `claimed-merge-over-unclaimed-subs`, `same-script-on-sub-and-merge`), `merge-claimed` and `root-claimed` among the differing statements, and the record rejections (`share-not-zero`, `merge-share-not-zero`, `script-of-24-bytes`, template mismatches, `merge-of-one-with-record`); since 0.5.1 a record list on every record node (`tree` gives `records`, `nodes_preorder` the four record `cells` and `attr`), `a-record-per-proof` and `one-internal-slot-claimed`, the differing statements `one-slot-another-script`, `one-slot-unclaimed`, `a-and-top-exchanged`, `internal-record-on-the-merge`, and the rejections `record-at-0.5.0-layout`, `three-inputs-three-records`, `two-inputs-four-records`, `one-slot-not-a-template` (the `share` rejections are gone with the field), the payee table of each bundle (`payees`) and its rejections (`payee-index-beyond-the-table`, `payee-table-not-in-first-use-order`, `payee-unused`, `payee-twice-in-the-table`, `payee-empty-script`, `payee-count-above-the-maximum`, `payee-table-missing`); since 0.5.4 (§15.1, §15.5, §7.9) every `bundle` vector gives the transparent `outputs` it creates (transfer, index, value, script) and its `anchor_height` and `expiry_height`, the VB records at the edges of their encoding (`vb-records-at-the-edges`: three outputs, one of value 0 with an empty script, a 253-byte script, a deposit with no change and two inputs), the VB rejections `output-script-length-not-canonical`, `outputs-sum-above-max-money`, `withdrawal-outputs-above-value-balance`, `deposit-input-count-not-canonical`, `deposit-script-sig-length-not-canonical`, `deposit-script-sig-truncated`, the coins a deposit in a bundle may spend (`deposit-script`), and the envelope of a bundle and of a leaf (`envelope`: the transaction's own input and output counts, Sprout or Sapling part, lock time and expiry height at a height, with the result) |
-| `bundle_rules.json` | 15.6, 7.9, 13.3.2, 16.2 | rule sequences: a pool (`nullifiers`, `commitments`, `balance`, `utxos`), a bundle as rule B6 sees it, the environment (`h`, `cap`), and the verdict per transfer (`Applied`, `SkipNullifier`, `SkipInput`, `SkipCap`), the fees and `skipped_fees`, the provers' pay (the tree with its records, `POT_b`, `U_b`, every record's `slot`, `L_n`, `F_n`, `w_n`, `u_n` and pay), undo record and pool after, or the reason the bundle is invalid (`Malformed`, `Signature(i)`, `DepositBalance(i)`, `Turnstile(i)`, `NoneApplied`); since 0.6.0 `leaf-connect` (a leaf transfer against the same pool: §7.9 rules 1b and 1c, SPEC-219, SPEC-220; a refused leaf is `Malformed`, `DepositBalance(0)`, `Turnstile(0)` or `Leaf(<skip>)`, with `Leaf(SkipCap)` the value-cap failure) and five `block-sequence` vectors (blocks of leaf transfers and bundles connected and disconnected, each with `running_debit`, `fees`, `skipped_fees` and the chain after: the whole pool withdrawn by one leaf and spent in the next block, a bundled withdrawal of any amount, the turnstile, exact undo, the cap against the running debit); block-weight cases; since 0.3.4 `leaf-size` (SPEC-132): the largest leaf transfer and single-system claims at the derived limits, one byte more in each part, the measured leaf pairs, each with `result_0_3_3` under the 0.3.3 constant; since 0.4 profile Y's leaf pairs and `result_0_3_4` under the 0.3.4 limits (SPEC-140); since 0.5.4 `zero-value-output-is-created` (an output of value 0 is created and indexed) |
+| `bundle_rules.json` | 15.6, 7.9, 13.3.2, 16.2 | rule sequences: a pool (`nullifiers`, `commitments`, `balance`, `utxos`), a bundle as rule B6 sees it, the environment (`h`, `cap`), and the verdict per transfer (`Applied`, `SkipNullifier`, `SkipInput`, `SkipCap`), the fees and `skipped_fees`, the provers' pay (the tree with its records, `POT_b`, `U_b`, every record's `slot`, `L_n`, `F_n`, `w_n`, `u_n` and pay), undo record and pool after, or the reason the bundle is invalid (`Malformed`, `Signature(i)`, `DepositBalance(i)`, `Turnstile(i)`, `NoneApplied`); since 0.6.0 `leaf-connect` (a leaf transfer against the same pool: §7.9 rules 1b and 1c, SPEC-219, SPEC-220; a refused leaf is `Malformed`, `DepositBalance(0)`, `Turnstile(0)` or `Leaf(<skip>)`, with `Leaf(SkipCap)` the value-cap failure) and five `block-sequence` vectors (blocks of leaf transfers and bundles connected and disconnected, each with `running_debit`, `fees`, `skipped_fees` and the chain after: the whole pool withdrawn by one leaf and spent in the next block, a bundled withdrawal of any amount, the turnstile, exact undo, the cap against the running debit); block-weight cases; since 0.3.4 `leaf-size` (SPEC-132): the largest leaf transfer and single-system claims at the derived limits, one byte more in each part, the measured leaf pairs, each with `result_0_3_3` under the 0.3.3 constant; since 0.4 profile Y's leaf pairs and `result_0_3_4` under the 0.3.4 limits (SPEC-140); since 0.5.4 `zero-value-output-is-created` (an output of value 0 is created and indexed); since 0.6.0 `bundle-once` (rule B1b, SPEC-234): `h`, `window` (95), `block` (the block's transactions in order, the coinbase first, each `txid` and `bundle`, false for the coinbase and for a leaf), `chain` (earlier blocks of the same chain that hold transactions of interest, each `height` and `txids`, heights outside the window among them), `result` (`ok` or `bad-yugen-bundle-duplicate`) and `index` (the position in `block` of the first offending bundle, or `null`): a copy in the same block (twice, three times, after a leaf of the same txid), in the block before, 95 blocks before (refused) and 96 (not this rule's: B1a and B2 refuse it), the window clipped at height 0, a leaf txid twice (not this rule's: the nullifier rule refuses it), and copies both in the block and in an earlier block |
 | `coinbase.json` | 13.3.12 | since 0.5.0: the record run of a block (`coinbase-run`) and coinbases checked against it (`coinbase`), with a v2 Yellowback quote tag in the `scriptSig`; since 0.5.1 the run over a record per proof and the cap (`run-cap`); since 0.6.0 the run is unscaled (`values` are `P_s`, `miner_income` the applied fees less the run; no `kf_block`). Rule CB-2 has no vector (it reads the transaction's kind) |
 | `weight.json` | 16.2 | since 0.5.0: W5's coinbase term (`sizing`, `w5-coinbase`, `w5`); since 0.5.1 sized at 40, 2,005 and 5,460 scripts, with the record counts behind them (`record-count`) and the capacity of one bundle with the payee table (`capacity`, computed); since 0.6.0 with unscaled run values (the zero-scaled case is gone: no listed script has the value 0) |
 | `host_index.json` | 17 | tag slots, the incoming slice, its slim layer, its `H_slim` and a holder scan of the slim layer with fetched-slot checks (`itag-slice`, 0.4.4, 0.4.5), flooding by a holder of `k` with wrong `cm` (`slot-flood`, 0.4.5), slot queries in turn and flagging (`slot-queries`, 0.4.5), the slot window's index (`slot-window`, 0.4.5), the session order (`sync-order`), fixed bucket lists (`addr-slots`), posts in their own sessions (`post-session`) and backlog waits (`backlog-delay`; all 0.4.5, SPEC-188 to SPEC-191), every answer checked with one reaction (`answer-checks`, `answer-reaction`), the wait behind a flood (`flood-wait`) and recovery by full restore (`flood-recovery`; all 0.4.6, SPEC-192 to SPEC-195), address answers checked against the pair's root (`addr-root`, `addr-answer`) and the flood's slots a round (`flood-rounds`; both 0.4.7, SPEC-196, SPEC-197), catch-up over several boundaries (`addr-catch-up`) and the cover index range (`addr-cover-range`; both 0.4.8, SPEC-199, SPEC-200), outgoing tag tables with lookups, fixed query counts per sync (`sync-queries`, 0.4.4), path records, package buckets; the DPF's PRG split (`dpf-prg`, SPEC-142) |
@@ -3478,6 +3481,16 @@ For a bundle transaction in a block at height `h`, in this order:
   output and no Sprout or Sapling part of its own, its lock time is 0 and its expiry height is
   `h_a + ANCHOR_WINDOW`, `h_a` the bundle's anchor height (§15.1, "The envelope"). Its transparent
   inputs and outputs are those of its VB records, spent and created by B6 only.
+- **B1b (mined once; since 0.6.0, SPEC-234).** Let `W_once = ANCHOR_WINDOW − 1 = 95`. A block at
+  height `h` is invalid if it holds a bundle transaction with txid `t` and
+  (a) an earlier transaction of the same block has txid `t`, or
+  (b) a block of the same chain at a height `h'` with `h − W_once ≤ h' ≤ h − 1` holds a transaction
+  with txid `t` (heights below Yugen's activation hold no bundle).
+  Reject reason `bad-yugen-bundle-duplicate` (ycashd: DoS 100, a verdict on the block). The test is
+  made for each bundle in block order before anything of the bundle is decided or applied (before
+  B2 and B6), and reads only the txids of the chain's blocks: it never depends on whether an output
+  is spent. In the mempool and in a block template the same test at the next height refuses the
+  candidate.
 - **B2 (anchors).** Every table slot resolves at `h` (§8.2, the activation bound included), and
   each entry's `anchor_root`, `reg_root` and `block_hash` equal the node's note-tree root,
   exit-registry root and block hash at that height.
@@ -3490,7 +3503,8 @@ For a bundle transaction in a block at height `h`, in this order:
 - **B5 (proofs).** Both proofs are present, have the committed hashes, are at most
   `PROOF_BYTES_MAX` bytes, and each system's bundle verifier accepts its proof for `bstmt`
   with the verification key of the consensus mode. B1 to B5 do not read the nullifier set or
-  the transparent outputs, so their result holds wherever in a block the bundle is placed.
+  the transparent outputs, so their result holds wherever in a block the bundle is placed, B1b's
+  clause (a) apart, which reads the txids of the block's earlier transactions.
 - **B6 (transfers, in list order).** Each transfer is evaluated against the state left by all
   earlier transactions of the block and all earlier transfers of this bundle. (To 0.5.5 a
   transfer with `vb_out > K`, the window's gross cap, made the bundle invalid here, SPEC-99; since
@@ -3547,6 +3561,35 @@ signature that does not verify, inputs that do not balance. A pool balance that 
 zero cannot occur while both proof systems are sound, and is a failure so that it is never
 passed over quietly. Script verification runs only on a transfer that S1 and S2 let through,
 because a spent input has no script to verify against.
+
+**Mined once (rule B1b, since 0.6.0; SPEC-234).** Without B1b a bundle transaction that a block
+applied in part (a transfer skipped by S1, S2 or S3) could be mined again in a later block inside
+its anchor window, and a deposit skipped the first time would then apply. Whether that second block
+was valid depended only on an implicit, spend-dependent rule of one node implementation (no unspent
+output at the transaction's txid, BIP 30), which another implementation does not have: a chain-split
+candidate, and a way for a miner to execute a deposit its wallet saw skipped. The same bundle twice
+in one block was refused by no stated rule either.
+
+- *Why 95 blocks are enough.* A bundle's bytes fix its expiry height `E`: by B1a `E = h_a +
+  ANCHOR_WINDOW`, `h_a` the height the first anchor entry's slot resolves to at the block's height,
+  with `h_a < h`. So at every height `h` at which the bundle is valid, `E − ANCHOR_WINDOW < h` (B1a
+  with §8.1 and §8.2) and `h ≤ E` (the expiry rule; also B2: every slot resolves at `h`). Every
+  height at which one txid can be valid lies in `[E − 95, E]`, 96 heights, and two of them differ by
+  at most 95. A copy more than 95 blocks above an earlier one is already invalid by B1a and B2, so
+  B1b with its window is the rule "a bundle txid is mined at most once in a chain", and a node keeps
+  the bundle txids of the last 95 blocks only. Disconnecting a block removes its txids from that
+  record; the record is a function of the chain's blocks alone.
+- *Why bundles need it and leaves do not.* A leaf transfer always adds its two nullifiers, and a
+  leaf whose nullifier is in the set makes the block invalid (§7.9 rule 3; node lines:
+  `bad-yugen-nullifier-spent`), so a leaf txid can never be mined twice, in one block or in two,
+  by the nullifier rule alone, which reads chain data only. In a bundle a spent nullifier is a
+  skip (S1), not a failure, so a second copy of a partly applied bundle could apply what the
+  first skipped.
+- *What it gives a wallet.* A transfer skipped in bundle `T` is never applied later through `T`
+  itself. A host may still put it in another bundle within its anchor window: a skipped transfer
+  stays valid until its expiry, as before.
+- *The same block.* Without B1b, `[coinbase, T, T]` made the two validation passes of one
+  implementation disagree (a node failure, not a verdict); with B1b it is a verdict.
 
 **Records and the rules that read `vin`/`vout` (since 0.5.5; SPEC-215, SPEC-216).** A bundle's
 records spend and create transparent coins outside the transaction's `vin` and `vout` (B1a), so a
@@ -3606,7 +3649,7 @@ Interactions, each modelled in `tests/bundle.rs` and fixed by `bundle_rules.json
 
 | From the on-chain bytes and chain state, the node computes | From the proofs, the node takes |
 |---|---|
-| every transfer hash and `m`; every public input P1 to P9; `lpi_i`; every record cell and `attr`, every node digest and `bstmt`; the anchor roots (compared with its own); fees; value balances; which transfers apply; the provers' pay and the coinbase record run; the turnstile | one bit per system: the bundle verifier accepts `bstmt` |
+| whether the bundle's txid is that of an earlier transaction of the block or of one in the 95 blocks before it (B1b); every transfer hash and `m`; every public input P1 to P9; `lpi_i`; every record cell and `attr`, every node digest and `bstmt`; the anchor roots (compared with its own); fees; value balances; which transfers apply; the provers' pay and the coinbase record run; the turnstile | one bit per system: the bundle verifier accepts `bstmt` |
 
 Nothing a proof carries (a depth, a count, a proof count, a list, a mode, a record) is trusted or used;
 each is in the transaction and bound through `bstmt`.
