@@ -11,6 +11,133 @@ Every entry is marked:
 
 Decision numbers refer to `decisions.md`.
 
+## 0.6.0
+
+**Free movement out of the pool, and a flat pool cap on a schedule (§13.3, §7.9, §15.6, §16.2,
+§18.1)** (the lead architect's ruling of 2026-11-30 and answers to the five questions of the
+free-movement decision record; SPEC-219 to SPEC-221, SPEC-226 to SPEC-233). No rule limits, delays
+or locks value leaving the pool: a holder moves out of Yugen as freely as out of Sapling. Marks:
+
+*Withdrawn.*
+
+- **NODE / CONSENSUS**: the outflow rules of §13.3.5 (SPEC-226): the window, the gross cap `K`, the
+  immediate budget `Ks`, the classification immediate / maturing / queued, exit maturity and its
+  doubling, the queue, every output lock, the fee budgets `Kf`, `kf`, `af` and the fee excess. Both
+  "above `K`" failures are gone: a leaf withdrawal above `K` (node lines'
+  `bad-yugen-withdrawal-above-k`) and rule B6's first clause in a bundle
+  (`bad-yugen-bundle-withdrawal-above-k`). A withdrawal of any amount the pool holds is valid and
+  its outputs are ordinary outputs. Decisions withdrawn: SPEC-45, SPEC-83, SPEC-96, SPEC-98 to
+  SPEC-101, SPEC-128, SPEC-148, SPEC-156, SPEC-158, SPEC-161, SPEC-166, SPEC-167, SPEC-170, SPEC-171.
+- **NODE / CONSENSUS**: the value-cap ratchet (SPEC-46), replaced by the schedule below.
+- **NODE / CONSENSUS, withdrawn from this release**: canaries and their bounties, the canary
+  reserve and its 2 % of fees, the activation funding, the miner-signalled pause, frozen mode,
+  settlement and the bundle-only halt (§13.2, §13.3.4, §13.3.7 to §13.3.9, §13.3.11; SPEC-231). The
+  flag bits `CANARY`, `CANARY_A`, `CANARY_B` stay reserved and a transfer that sets one is refused;
+  `cm*` stays leaf 0 of the note tree with no value behind it, and **`B = 0` at activation** (0.3.4
+  to 0.5.5: `CANARY_VALUE`). Decisions withdrawn from the release: SPEC-32, SPEC-41, SPEC-44,
+  SPEC-47 to SPEC-49, SPEC-59, SPEC-84 to SPEC-87, SPEC-97, SPEC-102, SPEC-105 to SPEC-107,
+  SPEC-127, SPEC-129 to SPEC-131, SPEC-149, SPEC-157, SPEC-162 to SPEC-164, SPEC-172, SPEC-174.
+- **NODE / CONSENSUS, deferred**: the hash-only exit (§13.1; SPEC-232). No exit commit, refresh or
+  reveal is valid; the registry stays empty; the text and vectors are kept.
+- **Not carried**: SPEC-217, SPEC-218 and SPEC-222 to SPEC-225 of the unpublished drafts written
+  after 0.5.5 (a release statement over the outflow parameters, activation funding, the miner's
+  Yugen income as its own coinbase output with rules CB-3 and CB-4, a fee allowance outside the
+  gross cap, a maturity trigger over all outflow). They are withdrawn and are not part of this
+  line; the numbers stay unused.
+
+*Kept.*
+
+- The turnstile (`0 ≤ B ≤ MAX_MONEY`, `bad-yugen-turnstile`), the skip rules S1 to S3, rule B7, the
+  provers' pay (§13.3.3), the record run with CB-0 and CB-1 (§13.3.12), block weight (§16.2), the
+  anchor rules, and every circuit statement, encoding and hash.
+- **NODE / CONSENSUS** (from the unpublished drafts, kept): **SPEC-219**, a leaf withdrawal has no
+  transparent input and its outputs sum to exactly its value balance (§7.9 rule 1b; its reason
+  restated as the exact fee and one shape for leaf and bundled withdrawals, the lock reason being
+  gone); **SPEC-220**, a leaf deposit's inputs equal its outputs plus the deposit (§7.9 rule 1c,
+  `bad-yugen-leaf-deposit-balance`); **SPEC-221**, a coinbase is never a Yugen transaction
+  (§13.3.12 rule CB-2, `bad-yugen-coinbase`).
+
+*Added or restated.*
+
+- **NODE / CONSENSUS**: **the pool cap schedule** (§13.3.6 rewritten; SPEC-227). Each network's
+  consensus parameters hold an ordered list of `(height, cap in zatoshi)`: well formed iff
+  non-empty, first height 0, heights strictly rising, caps never falling, every cap in
+  `[0, MAX_MONEY]`; a node refuses to start otherwise. `cap(h)` is the cap of the last entry at or
+  below `h`. Every network at activation: one entry, **1,000,000 YEC**. A leaf deposit that leaves
+  `B > cap(h)` makes the block invalid (`bad-yugen-value-cap`, the turnstile checked first); a
+  bundled deposit with `B_0 − D − d > cap(h)` is skipped (S3); a withdrawal is never refused or
+  skipped by the cap.
+- **NODE / CONSENSUS**: **rule DR** (§13.3.2; SPEC-228): the block's running debit `D`, the sum of
+  `value_balance + fee` over every leaf transfer and every applied bundled transfer so far, stays in
+  `[−MAX_MONEY, MAX_MONEY]`, else `bad-yugen-turnstile`. Implied by the turnstile; stated so that
+  every sum stays inside signed 64-bit range whatever the evaluation order, at a cap of
+  21,000,000 YEC too.
+- **NODE / CONSENSUS**: **the supply identity** (§13.3.2; SPEC-233): total supply = transparent +
+  Sprout + Sapling + Orchard + `B` after every block; the fee of a skipped bundled transfer is not
+  a block fee and is not subtracted from the pool.
+- **NODE / CONSENSUS**: **fees** (§13.3.3, §13.3.12; SPEC-230): the coinbase claims all applied
+  Yugen fees as ordinary fees; no reserve share, no budget; the record run is unscaled
+  (`v_s = P_s`); the constraint is `PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000`. CB-3 and CB-4 of
+  the drafts are not part of this line.
+- **TEXT**: **the safety statement** (§13.3.10 rewritten, §18.1; SPEC-229): what the rules
+  guarantee (the pool cannot pay out more than was paid in; the rest of the supply is safe; the
+  exposure is bounded by the cap and by what holders deposited) and what they do not (a soundness
+  break can drain the whole pool at once, in one block, with no delay, no alarm and no recall;
+  there is no pause, freeze or settlement; the only response is a release).
+- §13.3.1 holds the schedule and the provers' pay only; §15.6: B0 asks nothing, B6 has no
+  above-`K` clause, S2 has no lock clause, S3 reads the schedule, B9's record holds no `G`, `I` or
+  queue.
+- Circuits are unaffected: no change to C0 to C11, P1 to P9, any hash input or encoding, or the
+  bundle statement.
+
+*Operators.*
+
+- **Networks restart.** The rules differ from those of every earlier version (the cap, no
+  above-`K` failure, SPEC-219 to SPEC-221, the fees), so a chain made under an earlier version is
+  not valid under this one and every devnet and test network that ran one restarts from a new
+  chain. No public network has a Yugen activation height, and `BRANCH_ID` is unchanged.
+- **A cap raise needs every node upgraded before the raise height.** A later release raises the cap
+  by adding one schedule entry, with no new branch ID. A node without the entry rejects the first
+  block in which `B` passes the old cap and leaves the chain there; the release that adds an entry
+  states the height and this requirement.
+
+*Vectors.*
+
+- `safety.json` (236 → 58, `"0.6.0"`): 224 vectors of 30 kinds removed with their rules (`ratchet`
+  23, `outflow-caps` 18, `outflow` 9, `maturity` 4, `maturity-trigger` 4, `pause` 1,
+  `pause-canary-trace` 6, `bounty` 32, `bounty-shares` 8, `bounty-incentive` 8,
+  `bounty-netting-trace` 5, `funded-note-withdrawal` 5, `funded-note-firing` 8, `canary-reserve` 1,
+  `canary-reserve-rearm` 1, `canary-release-trace` 15, `canary-value-masking` 3, `system-canaries`
+  6, `extraction-bound` 6, `extraction-trace` 2, `settlement` 10, `over-claim` 5, `incentive-region`
+  14, `fee-outflow` 10, `fee-outflow-window` 5, `fee-outflow-trace` 3, `fee-budget` 3,
+  `fee-budget-trace` 4, `fee-fill` 3, `fee-excess-trace` 2); `host-fees` `HF-8-budget-binds`
+  replaced by `HF-8-run-unscaled`; **new kind `pool-cap`, 46 vectors** (16 schedules, 30 blocks;
+  fields in §14).
+- `bundle_rules.json` (63 → 73, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
+  bundle-only halt, paused, frozen; restated: the two withdrawal cases; added: a deposit above the
+  cap followed by one that fits, a bad signature behind the cap); new kind `leaf-connect`, 12
+  vectors (SPEC-219, SPEC-220); the five `block-sequence` vectors replaced by five for 0.6.0. The
+  environment, pool, verdict and result layouts change (§14).
+- `coinbase.json` (19, `"0.6.0"`) and `weight.json` (17 → 16, `"0.6.0"`): the run unscaled, no
+  `kf_block`; `zero-scaled-scripts-excluded` removed.
+- The other 22 files are unchanged, `canary.json`, `exit.json`, `exit_rules.json` and
+  `registry.json` among them (reserved and deferred formats).
+
+*Reference, checkers, models.*
+
+- `yugen-ref`: `safety.rs` loses the ratchet, the outflow classification, maturity, the pause, the
+  fee budgets, the bounties, the reserve, the canary state machines, the extraction bound and the
+  settlement, and gains `CapSchedule` (well-formedness and lookup), `pool_step` and `pool_block`
+  (the turnstile, rule DR, the leaf-deposit rule and S3); `bundle.rs` and `block.rs` hold no window,
+  queue, pause, frozen or halt state, and evaluate S3 before the checks that need a deposit's coins,
+  as §15.6 orders them (0.5.5's reference checked the signatures first).
+- `check_vectors.py`, `check_bundle.py` and `models/models/vectors.py` recompute the new vectors
+  from the text, each independently; `tools/rule_mutations.py` and `tools/checker_reverts.py` are
+  recut (the entries of withdrawn rules removed, entries for the 0.6.0 rules added).
+- The formal models of the withdrawn rules are obsolete, and the models of the 0.5.5 pool have not
+  been re-cut for 0.6.0 (`models/README.md`): the properties 0.6.0 keeps have not been model-checked
+  against its rules.
+
 ## 0.5.5
 
 **VB records and the coins a rule module tracks (§15.6 S2, B6, B9; §13.3.2; §15.5; §15.9)** (lead
