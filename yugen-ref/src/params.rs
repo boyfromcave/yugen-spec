@@ -36,6 +36,11 @@ pub const ACTIVATION_HEIGHT: u32 = 4096;
 
 pub const ANCHOR_GRID: u32 = 16;
 pub const ANCHOR_WINDOW: u32 = 96;
+/// Rule B1b (§15.6, since 0.6.0, SPEC-234): a bundle transaction's txid may not
+/// appear in the `ANCHOR_WINDOW - 1` = 95 blocks before it. Every height at which
+/// one bundle can be valid lies in `[E - 95, E]`, `E` its expiry height, so the
+/// window makes the rule "a bundle txid is mined at most once in a chain".
+pub const BUNDLE_ONCE_WINDOW: u32 = ANCHOR_WINDOW - 1;
 /// Wallet rule for choosing the anchor. PROVISIONAL; fixed at step 1.8.
 pub const ANCHOR_MIN_DEPTH: u32 = 3;
 

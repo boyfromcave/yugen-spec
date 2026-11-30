@@ -2,7 +2,7 @@
 //! and `bundle_rules.json` (§15.6, §16; since 0.3.1 the block sequences of
 //! §13.3.2, §13.3.5 and §13.3.8).
 
-use crate::block::{connect_block, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
+use crate::block::{bundle_once, connect_block, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
 use crate::bundle::*;
 use crate::hash::{hx, B32};
 use crate::params::*;
@@ -849,7 +849,48 @@ pub fn v_bundle_rules() -> Value {
             "leaf_reserve_0_3_4": LeafLimits::v0_3_4().reserve,
             "result_0_3_4": match check_block_weight_with(0, &txs, LeafLimits::v0_3_4()) { Ok(()) => "ok".to_string(), Err(e) => format!("{e:?}") }}));
     }
-    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight", "15.6, 16", out)
+    bundle_once_vectors(&mut out);
+    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234)", "15.6, 16", out)
+}
+
+/// Rule B1b (§15.6, since 0.6.0, SPEC-234): the block's transactions in order
+/// (coinbase first, `bundle` false for it and for leaves) and the earlier blocks
+/// of the chain that hold transactions of interest, some outside the window.
+fn bundle_once_vectors(out: &mut Vec<Value>) {
+    let t = |n: u32| b32("bundle-once-txid", n);
+    let cb = |h: u32| (b32("bundle-once-coinbase", h), false);
+    let (bu, lf) = (|n: u32| (t(n), true), |n: u32| (t(n), false));
+    let h = 5_000u32;
+    let w = BUNDLE_ONCE_WINDOW;
+    let cases: Vec<(&str, u32, Vec<(B32, bool)>, Vec<(u32, Vec<B32>)>)> = vec![
+        ("no-duplicate", h, vec![cb(h), bu(1), lf(2), bu(3)], vec![(h - 1, vec![cb(h - 1).0, t(4)]), (h - 50, vec![t(5)])]),
+        ("different-txids-in-the-window", h, vec![cb(h), bu(1), bu(2)], vec![(h - 1, vec![t(3)]), (h - 50, vec![t(4), t(5)]), (h - w, vec![t(6)])]),
+        ("same-bundle-twice-in-one-block", h, vec![cb(h), bu(1), bu(1)], vec![]),
+        ("same-bundle-three-times-in-one-block", h, vec![cb(h), bu(1), lf(2), bu(1), bu(1)], vec![]),
+        ("copy-in-the-block-before", h, vec![cb(h), bu(1)], vec![(h - 1, vec![cb(h - 1).0, t(1)])]),
+        ("copy-95-blocks-earlier-at-the-window-edge", h, vec![cb(h), bu(2), bu(1)], vec![(h - w, vec![t(1)])]),
+        ("copy-96-blocks-earlier-outside-the-window-b1a-b2-refuse-it", h, vec![cb(h), bu(1)], vec![(h - w - 1, vec![t(1)])]),
+        ("copy-above-and-below-the-window-edge", h, vec![cb(h), bu(2), bu(1)], vec![(h - w - 1, vec![t(2)]), (h - w, vec![t(1)])]),
+        ("window-clipped-at-height-0-copy-at-0", 40, vec![cb(40), bu(1)], vec![(0, vec![t(1)]), (39, vec![t(2)])]),
+        ("window-clipped-at-height-0-no-copy", 40, vec![cb(40), bu(3)], vec![(0, vec![t(1)]), (39, vec![t(2)])]),
+        ("height-0-has-no-earlier-block", 0, vec![cb(0), bu(1)], vec![]),
+        ("leaf-txid-twice-in-one-block-not-this-rule-the-nullifier-rule-refuses-it", h, vec![cb(h), lf(1), lf(1)], vec![]),
+        ("leaf-txid-of-an-earlier-block-not-this-rule", h, vec![cb(h), lf(1)], vec![(h - 1, vec![t(1)])]),
+        ("bundle-txid-of-an-earlier-leaf-in-the-block", h, vec![cb(h), lf(1), bu(1)], vec![]),
+        ("leaf-after-a-bundle-of-the-same-txid-not-this-rule", h, vec![cb(h), bu(1), lf(1)], vec![]),
+        ("bundle-txid-of-a-leaf-in-an-earlier-block", h, vec![cb(h), bu(1)], vec![(h - 10, vec![cb(h - 10).0, t(1)])]),
+        ("cross-block-copy-before-an-in-block-copy", h, vec![cb(h), bu(2), bu(1), bu(2)], vec![(h - 10, vec![t(1)])]),
+        ("in-block-copy-before-a-cross-block-copy", h, vec![cb(h), bu(2), bu(2), bu(1)], vec![(h - 10, vec![t(1)])]),
+        ("copy-in-block-and-across-blocks-at-one-index", h, vec![cb(h), bu(1), bu(1)], vec![(h - 1, vec![t(1)])]),
+    ];
+    for (name, h, block, chain) in cases {
+        let map: std::collections::BTreeMap<u32, Vec<B32>> = chain.iter().cloned().collect();
+        let r = bundle_once(h, &block, &map);
+        out.push(json!({"kind": "bundle-once", "name": name, "h": h, "window": w,
+            "block": block.iter().map(|(x, b)| json!({"txid": hx(x), "bundle": b})).collect::<Vec<_>>(),
+            "chain": map.iter().map(|(hh, xs)| json!({"height": hh, "txids": xs.iter().map(|x| hx(x)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "result": if r.is_ok() { "ok" } else { "bad-yugen-bundle-duplicate" }, "index": r.err()}));
+    }
 }
 
 // ------------------------------------------------------- host indexes (§17)

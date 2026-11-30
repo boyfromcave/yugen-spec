@@ -55,6 +55,7 @@ BASE_FEE, LEAF_PROOF_FEE, MAX_MONEY = 100_000, 100 * LEAF_RESERVE // 1000, 2_100
 PKG, PKG_MEMO = 1674, 2186                       # §7.1 since 0.4: LE16(bucket) || ML-KEM-1024 package (1672 or 2184)
 FIXED = 232                                      # §7.1 since 0.4: cm_1, cm_2 at 48 bytes
 ACTIVATION_HEIGHT = 4096                         # §8.1 since 0.4 (SPEC-135), provisional
+ANCHOR_WINDOW = 96                               # §2, §8.1
 NF_STAR = hx(load("canary.json")[0]["nf"])
 
 class Reject(Exception): pass
@@ -484,7 +485,7 @@ def block_connect(st, env, items):
         st = r["pool_after"]; D = r["D"]; fees += int(r["fees"]); skipped += int(r["skipped_fees"])
     return st, D, fees, skipped
 
-nc = 0
+nc = nonce = 0
 for v in load("bundle_rules.json"):
     if v["kind"] == "connect":
         got = connect(v["pool"], v["env"], v["bundle"])
@@ -515,6 +516,15 @@ for v in load("bundle_rules.json"):
         if isinstance(got, str): eq({"invalid": got}, v["result"], "leaf " + v["name"])
         else: eq(dict(fees=got["fees"], pool_after=got["pool_after"]), v["result"], "leaf " + v["name"])
         nc += 1
+    elif v["kind"] == "bundle-once":             # 15.6 rule B1b since 0.6.0 (SPEC-234): a bundle txid mined once
+        W_ONCE = ANCHOR_WINDOW - 1; eq(v["window"], W_ONCE, "B1b window")
+        h, seen, bad = v["h"], [], None
+        near = {x for e in v["chain"] if h - W_ONCE <= e["height"] and e["height"] <= h - 1 for x in e["txids"]}
+        for i, tx in enumerate(v["block"]):
+            if tx["bundle"] and (tx["txid"] in seen or tx["txid"] in near): bad = i; break
+            seen.append(tx["txid"])
+        eq(["ok" if bad is None else "bad-yugen-bundle-duplicate", bad], [v["result"], v["index"]], "bundle once " + v["name"])
+        nonce += 1
     elif v["kind"] == "weight":
         eq(weight(v["overhead"], v["txs"]), v["result"], "weight " + v["name"])
     elif v["kind"] == "leaf-size":                                   # 16.2 since 0.3.4 (SPEC-132)
@@ -524,6 +534,7 @@ for v in load("bundle_rules.json"):
         eq(weight(v["overhead"], v["txs"], R=1_150_000, pmax=None, RB=17_456), v["result_0_3_3"], "leaf size under 0.3.3 " + v["name"])
         eq(v["leaf_reserve_0_3_3"], 1_150_000, "0.3.3 constant")
         eq(weight(v["overhead"], v["txs"], R=reserve(*L034), pmax=L034[:2], RB=L034[2]), v["result_0_3_4"], "leaf size under 0.3.4 " + v["name"])
+eq(nonce > 0, True, "bundle_rules.json holds bundle-once vectors (B1b)")
 
 # 13.3.12 and 16.2 W5 since 0.5.0 (SPEC-204, SPEC-205): the coinbase record run and W5's coinbase term
 def block_run(v):
@@ -775,4 +786,4 @@ for v in load("host_index.json"):
         x = int.from_bytes(H(0x65, hx(v["ek"]) + le(v["epoch"], 4))[:4], "big")
         eq([x >> 16, x >> 24], [v["mailbox_bucket"], v["pkg_bucket"]], "mailbox bucket and its 8-bit prefix")
     else: eq(k, "a host-index kind this checker knows", "host-index kind")
-print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
+print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nonce} bundle-once vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")

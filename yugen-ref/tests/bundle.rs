@@ -924,3 +924,48 @@ proptest! {
         prop_assert_eq!(Bundle::decode(&x.encode()), Err(BundleError::Vout));
     }
 }
+
+/// Rule B1b (§15.6, SPEC-234): a bundle's txid in the same block or in the 95
+/// blocks before it makes the block invalid; a leaf's txid is not this rule's.
+#[test]
+fn b1b_bundle_mined_once() {
+    use std::collections::BTreeMap;
+    use yugen_ref::block::bundle_once;
+    let t = |n: u32| b32("b1b", n);
+    let h = 5_000u32;
+    let none = BTreeMap::new();
+    assert_eq!(BUNDLE_ONCE_WINDOW, 95);
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(2), true)], &none), Ok(()));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(1), true)], &none), Err(2));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), false), (t(1), true)], &none), Err(2));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), false), (t(1), false)], &none), Ok(()));
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true), (t(1), false)], &none), Ok(()));
+    for (back, dup) in [(1u32, true), (50, true), (95, true), (96, false), (500, false)] {
+        let chain: BTreeMap<u32, Vec<B32>> = [(h - back, vec![t(1)])].into_iter().collect();
+        let r = bundle_once(h, &[(t(0), false), (t(2), true), (t(1), true)], &chain);
+        assert_eq!(r, if dup { Err(2) } else { Ok(()) }, "copy {back} blocks earlier");
+    }
+    // A block at the chain's height or above it is not read.
+    let chain: BTreeMap<u32, Vec<B32>> = [(h, vec![t(1)]), (h + 1, vec![t(1)])].into_iter().collect();
+    assert_eq!(bundle_once(h, &[(t(0), false), (t(1), true)], &chain), Ok(()));
+    // The window clipped at height 0.
+    let chain: BTreeMap<u32, Vec<B32>> = [(0, vec![t(1)])].into_iter().collect();
+    assert_eq!(bundle_once(40, &[(t(0), false), (t(1), true)], &chain), Err(1));
+    assert_eq!(bundle_once(0, &[(t(0), false), (t(1), true)], &chain), Ok(()));
+}
+
+/// B1b's window is "mined at most once in a chain": a bundle's bytes fix its
+/// expiry `E = h_a + ANCHOR_WINDOW` (B1a), so every height at which its first
+/// anchor resolves to `h_a` (B2, §8.1) lies in `[E - 95, E]`, and two such heights
+/// differ by at most `BUNDLE_ONCE_WINDOW`.
+#[test]
+fn b1b_window_covers_every_height_a_bundle_is_valid_at() {
+    use yugen_ref::transfer::{anchor_slot, anchor_valid, expiry_height, resolve_anchor};
+    for ha in (ACTIVATION_HEIGHT..ACTIVATION_HEIGHT + 4 * ANCHOR_GRID * 256 + 64).step_by(ANCHOR_GRID as usize) {
+        let e = expiry_height(ha);
+        let valid: Vec<u32> = (ha..e + 200).filter(|&h| anchor_valid(ha, h) && resolve_anchor(anchor_slot(ha), h) == Some(ha) && h <= e).collect();
+        assert_eq!(valid.first(), Some(&(e - BUNDLE_ONCE_WINDOW)));
+        assert_eq!(valid.last(), Some(&e));
+        assert_eq!(valid.len() as u32, BUNDLE_ONCE_WINDOW + 1);
+    }
+}

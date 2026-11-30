@@ -5,8 +5,9 @@
 //! `vectors/bundle_rules.json` kind `block-sequence` fixes what is left.
 
 use crate::bundle::{connect_bundle_at, connect_leaf_at, BView, Env, Invalid, Outpoint, Pool, TView, Utxo};
+use crate::params::BUNDLE_ONCE_WINDOW;
 use crate::B32;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The pool. (To 0.5.5 the chain also kept the outflow window, the creation
 /// height of the pool's outputs and the frozen-mode claims.)
@@ -112,4 +113,23 @@ pub fn disconnect_block(chain: &mut Chain, undo: &BlockUndo) {
         };
     }
     chain.pool.balance = undo.balance;
+}
+
+/// Rule B1b (§15.6, since 0.6.0, SPEC-234): a bundle transaction is mined at most
+/// once in a chain. `block` is the block's transactions in order, the coinbase
+/// included, each `(txid, is_bundle)`; `chain` maps the heights of earlier blocks
+/// of the same chain to the txids they hold (heights outside the window are not
+/// read). The block at height `h` is invalid if a bundle's txid is that of an
+/// earlier transaction of the block (a), or of a transaction in a block at a
+/// height in `[h - BUNDLE_ONCE_WINDOW, h - 1]` (b). Returns the position in
+/// `block` of the first offending bundle. Only txids are read: never whether an
+/// output is spent.
+pub fn bundle_once(h: u32, block: &[(B32, bool)], chain: &BTreeMap<u32, Vec<B32>>) -> Result<(), usize> {
+    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW)..h).flat_map(|(_, ts)| ts.iter()).collect();
+    for (i, (t, bundle)) in block.iter().enumerate() {
+        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {
+            return Err(i);
+        }
+    }
+    Ok(())
 }
