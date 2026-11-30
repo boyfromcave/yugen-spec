@@ -144,6 +144,16 @@ paid its exempt withdrawal from honest value and its output notes claimed honest
 Model finding K-2 of `yugen-models` `docs/findings.md`; provenance there: Original, the Ycash
 developers, 2026.)
 
+**At specification 0.6.0 (SPEC-231, SPEC-232).** The funded canary note is not funded: `cm*` is
+still leaf 0, the activation block deposits nothing (`B = 0`), and no transfer may name `nf*`, so
+leaf 0 can never be spent. Read the theorem with `S_h` taken over the leaves other than leaf 0;
+there are no exits and no frozen mode, so `X_h = 0`, and the statement is `Σ S_h = B_h` at every
+block from activation. The proof below is 0.5.5's; for 0.6.0 its base case is `Σ S = 0 = B` and of
+its step only the applied transfer remains (the events that queue, void, release or settle do not
+exist), with the turnstile and the supply identity of §13.3.2 as the node rules it rests on. A
+forged transfer still breaks Theorem V and with it this statement: the turnstile then bounds what
+leaves the pool by `B`, and nothing else does (§13.3.10).
+
 *Proof, by induction over blocks; within a block, over the pool events in order.*
 
 *Base (activation).* Before the activation block the tree is empty, the nullifier set holds no

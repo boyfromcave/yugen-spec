@@ -1,4 +1,4 @@
-# Yugen protocol specification, version 0.5.5
+# Yugen protocol specification, version 0.6.0
 
 Yugen is the post-quantum shielded pool network upgrade for Ycash. This document is normative
 for the wallet, the node and the two proof circuits. It fixes every byte the design plan
@@ -155,6 +155,26 @@ of a coin a rule module tracks, of a coin created in the same block or of a coin
 primitive act or a vault or intent template makes the bundle invalid (§15.6). Node rules only; no
 circuit, encoding or vector changes.
 
+Version 0.6.0 is **free movement** (lead architect, 2026-11-30; SPEC-226 to SPEC-233, with SPEC-219
+to SPEC-221): no rule limits, delays or locks value leaving the pool, and a holder moves out of
+Yugen as freely as out of Sapling. *Withdrawn:* the outflow rules of §13.3.5 (the gross cap `K` and
+its window, the immediate budget, maturity, the queue, the fee budgets) with both "above `K`"
+failures, and the value-cap ratchet. *Withdrawn from this release:* canaries with their bounties and
+reserve, the miner-signalled pause, frozen mode, settlement and the bundle-only halt (§13.2, §13.3.4,
+§13.3.7 to §13.3.9, §13.3.11); the canary flag bits stay reserved and a transfer that sets one is
+refused. *Deferred:* the hash-only exit (§13.1). *Kept:* the turnstile, the skip rules S1 to S3, the
+provers' pay and the coinbase record run. *New or restated:* the pool cap is a height-keyed schedule
+in each network's consensus parameters, one entry of 1,000,000 YEC at activation (§13.3.6); the
+block's running debit stays within the money range (rule DR, §13.3.2); the supply identity counts
+the pool (§13.3.2); a leaf withdrawal's outputs are exactly its value balance, a leaf deposit's
+inputs are its outputs plus the deposit, and a coinbase is never a Yugen transaction (§7.9 rules 1b
+and 1c, §13.3.12 rule CB-2); the coinbase claims all applied Yugen fees (§13.3.3); and §13.3.10
+states what these rules guarantee and what they do not. Node rules only: **no circuit statement,
+encoding or hash changes.** The rules differ from those of every earlier version, so every network
+that ran one restarts from a new chain. The paragraphs above are the history of earlier versions and
+name rules that 0.6.0 withdraws; where any other passage of this document still relies on a
+withdrawn rule, the withdrawal governs.
+
 - The reference implementation is the crate [`yugen-ref`](../yugen-ref); `check_statement`
   evaluates §11 directly, with no proof.
 - The test vectors are in [`vectors/`](../vectors); §14 maps files to sections.
@@ -258,7 +278,7 @@ vectors; the named step or decision fixes it. Changing one changes vectors, neve
 | scheme byte | `0x01` Falcon-512 (launch), `0x02` Falcon-1024 (specified, not enabled) | the signature scheme of an address (§5.1, §19) | fixed; `0x02` enabled only by a release |
 | `PROOF_SALT_BYTES`, `LEAF_SALT_BYTES_A`, `LEAF_SALT_BYTES_B` | 80, 80, 96 | per-proof salt and Merkle-leaf salts of leaf proofs (A-9, A-10, SPEC-141) | row fields; binding from the release that builds them |
 | `DPF_SEED_BYTES` | 32 | seed length of the private-retrieval DPF (§17.6, SPEC-142) | fixed |
-| safety parameters | §13.3.1 | ratchet, outflow, maturity, pause, provers' pay, bounties, frozen mode | provisional, step 1.7 |
+| safety parameters | §13.3.1 | the pool cap schedule (per network) and the provers' pay; since 0.6.0 the ratchet, outflow, maturity, pause, bounty and frozen-mode parameters are withdrawn | the schedule: fixed per release; the pay: provisional, step 1.7 |
 | `MAILBOX_EPOCH_BLOCKS` | 1,152 | mailbox bucket epoch | provisional, step 3.1 |
 | `BUCKET_BITS` | 16 | bucket identifier length `b` | provisional, step 3.1 |
 | address HRP | `yug`, `yugtest`, `yugregtest` | Bech32m prefix of short addresses | provisional, step 1.8 |
@@ -927,10 +947,10 @@ and total exactly 232 bytes (200 before 0.4; `cm` is 48 bytes since 0.4).
 | `PKG1_MEMO` | 2 | `pkg_1` holds the long package (2,184 bytes; the field is 2,186); requires `PKG1` |
 | `PKG2_MEMO` | 3 | `pkg_2` is the long form; requires `PKG2` |
 | `VB` | 4 | `value_balance` is present |
-| `CANARY` | 5 | the anchor root is the canary root (§13.2) |
+| `CANARY` | 5 | the anchor root is the canary root (§13.2); **reserved since 0.6.0: it decodes, and a transfer that sets it is refused** (§7.9 rule 7, §15.1) |
 | `LEAFFEE` | 6 | the fee includes `LEAF_PROOF_FEE` (§16.1); a leaf transfer MUST set it |
-| `CANARY_A` | 7 | a system A canary claim: the anchor root is `root_A` (§13.2.1) |
-| `CANARY_B` | 8 | a system B canary claim: the anchor root is `root_B` (§13.2.1) |
+| `CANARY_A` | 7 | a system A canary claim: the anchor root is `root_A` (§13.2.1); reserved since 0.6.0, as `CANARY` |
+| `CANARY_B` | 8 | a system B canary claim: the anchor root is `root_B` (§13.2.1); reserved since 0.6.0, as `CANARY` |
 | `SCHEME2` | 9 | the spends are authorised under scheme `0x02`, Falcon-1024 (§19); **reserved: MUST be zero until the release that enables scheme `0x02`** (SPEC-139) |
 | | 10 to 15 | MUST be zero |
 
@@ -1010,7 +1030,7 @@ each:
 |---|---|---|
 | the root `E_20` (or `E_40`) below activation | a constant of the specification | §8.1: no anchor height below `ACTIVATION_HEIGHT` is valid (a node rule); a transfer can never claim `E_20` |
 | the first root after activation, the tree holding only `cm*` (§13.2) | a constant computable from the specification | the anchor block hash: the activation block's hash is unknown until it is mined, and every later anchor block's too |
-| a stretch with no applied output (a pause, §13.3.7; a quiet network; a frozen-mode attempt) | the root repeats at every grid height of the stretch | the anchor block hash differs at every grid height, so `m` differs even when the root does not |
+| a stretch with no applied output (a quiet network; to 0.5.5 also a pause or a frozen-mode attempt, withdrawn at 0.6.0) | the root repeats at every grid height of the stretch | the anchor block hash differs at every grid height, so `m` differs even when the root does not |
 
 So a generic forgery against any statement but a canary claim must be found after its anchor
 block exists, inside the anchor window: for everyone, within `ANCHOR_WINDOW − 1` = 95 honest
@@ -1181,18 +1201,45 @@ In a block at height `h`, for each leaf transfer:
    expiry height is `h_a + ANCHOR_WINDOW`, with `h_a` the transfer's anchor height (§8.2). (Every
    other field of such a transaction is fixed by §7.1 and by the transfer hash; with a transparent
    input, the inputs' signatures cover the rest.) (0.5.3)
+
+   1b. If the transfer is a withdrawal (`value_balance > 0`), the transaction has no transparent
+   input, and the values of its transparent outputs sum to exactly `value_balance`, as a bundled
+   withdrawal's outputs do (rule B1, §15.5). So the transaction's fee is exactly the transfer's
+   `fee`, no part of a withdrawal reaches the coinbase as a transaction fee, and a leaf withdrawal
+   and a bundled one have one shape. A transaction that breaks the rule is invalid, in a block and
+   in the pool (node lines: `bad-yugen-leaf-withdrawal-inputs`, `bad-yugen-leaf-withdrawal-outputs`).
+   (A transfer with `VB` and `value_balance = 0` is refused by §7.1, and one without `VB` has no
+   transparent output by rule 1a, so a withdrawal with no output is always invalid.) A deposit
+   follows rule 1c. (SPEC-219; since 0.6.0 its reason is the exact fee and the one shape: the
+   outflow classification it also served in the unpublished drafts is withdrawn.)
+
+   1c. If the transfer is a deposit (`value_balance < 0`, `vb_in = −value_balance`), the values of
+   the transaction's transparent inputs sum to exactly the values of its transparent outputs plus
+   `vb_in`, as a bundled deposit's do (rules B1 and B6, §15.5). So the transaction's fee is exactly
+   the transfer's `fee`: it is paid only from the declared transfer fee, a deposit with
+   `vb_in < fee` cannot take `fee − vb_in` to its outputs, and no deposit routes its fee into its
+   own change. A transaction that breaks the rule is invalid, in a block and in the pool (node
+   lines: `bad-yugen-leaf-deposit-balance`). The rule reads the inputs' values, so a node checks it
+   with the inputs, not with the transaction alone. With rules 1a and 1b, every leaf transaction's
+   fee is its transfer's `fee`. (SPEC-220)
 2. `anchor_slot` resolves to an anchor height `h_a` under §8.2.
 3. `nf_1 ≠ nf_2` (already enforced by decoding and by C0), and neither is in the nullifier set
    (including earlier in the block, and including nullifiers added by exit reveals).
 4. The transaction accounts `value_balance` (already within `[−MAX_MONEY, MAX_MONEY]` by §7.1)
-   to the pool's turnstile and to its transparent value balance.
+   to the pool's turnstile and to its transparent value balance. At its place in the block the
+   transfer's debit `d = value_balance + fee` is applied to the pool balance `B` and to the block's
+   running debit `D`; the turnstile and rule DR (§13.3.2) are checked first (`bad-yugen-turnstile`),
+   then, for a deposit, the pool cap (§13.3.6, `bad-yugen-value-cap`).
 5. `transfer_hash` and `m` are recomputed (§7.3, §7.4).
 6. The public-input prechecks of §11.1.1 pass, with `auth_mode` the value in force at `h` (0 at
    launch), and both proofs verify, against the circuit of that mode, for the public inputs of
    §11.1.
-7. If no canary flag is set, the transfer is applied (§7.8). If `CANARY` is set, §13.2
-   decides; if `CANARY_A` or `CANARY_B` is set, §13.2.1 decides, and rule 6 asks for the proof
-   of that one system only.
+7. If no canary flag is set, the transfer is applied (§7.8). Since 0.6.0 a leaf transfer with
+   `CANARY`, `CANARY_A` or `CANARY_B` set is invalid (SPEC-231; node lines:
+   `bad-yugen-canary-unsupported`): canary claims are not part of this release (§13.2), and the
+   three bits stay reserved for a release that adds them. (To 0.5.5: if `CANARY` was set §13.2
+   decided, and if `CANARY_A` or `CANARY_B` was set §13.2.1 decided, with rule 6 asking for the
+   proof of that one system only.)
 
 Fee wallet rule: `m` is the smallest rung that cleared in each of the last 10 blocks (plan §5).
 A wallet sets `LEAFFEE` exactly when it makes the transfer for the leaf route (§16.1).
@@ -1836,6 +1883,16 @@ holder compute the bucket.
 
 ### 13.1 The hash-only exit
 
+> **Deferred since 0.6.0 (SPEC-232).** The hash-only exit is not part of this release: no exit
+> commit, refresh or reveal is a valid transaction, no claim is ever held or released, and the exit
+> registry stays empty, so `reg_root` is the empty registry's root in every anchor entry (§15.1,
+> rule B2) and no nullifier is added by a reveal. The text of §13.1.1 to §13.1.4 is kept as written
+> at 0.5.5, with its vectors (`exit.json`, `exit_rules.json`, `registry.json`), because the wallet
+> statement's mode 1 and its registry constraints (C10, C11) are unchanged and a later release may
+> enable the exit. That release restates the parts that rested on withdrawn rules: X1's bound by
+> the gross cap `K`, the classification of a released claim as a withdrawal (X8, SPEC-100) and the
+> frozen-mode settlement of claims (§13.3.9).
+
 A holder leaves the pool with hashes alone, in two messages. The amounts, the outflow cap,
 exit maturity and frozen-mode accounting around it are in §13.3; this section fixes the
 messages and the checks.
@@ -2064,6 +2121,22 @@ control flow and computes all 40 levels for both spends, real or dummy (SPEC-117
 address.
 
 ### 13.2 The canary
+
+> **Withdrawn from this release since 0.6.0 (SPEC-231).** No canary claim of any kind is valid:
+> a leaf transfer that sets `CANARY`, `CANARY_A` or `CANARY_B` is invalid (§7.9 rule 7), a bundle
+> never carries one (§15.1), and no recursion claim is a valid transaction. The funded canary note
+> is not funded: the activation block still appends the constant `cm*` as leaf 0 of the note tree,
+> so that every tree position and tree vector is that of 0.5.5, but it deposits nothing
+> (`B = 0` at activation, §13.3.2), and a transfer that names the nullifier `nf*` is invalid, as a
+> leaf and in a bundle (B1). The bounties, the reserve, the pause, frozen mode and the bundle-only
+> halt that this section refers to are withdrawn with it (§13.3.4, §13.3.7 to §13.3.9, §13.3.11).
+> The text of §13.2 to §13.2.2 is kept as written at 0.5.5, with its vectors (`canary.json`,
+> `canary-transfer-hash` in `transfer.json`, `recursion-canary` in `bundle.json`), as the reserved
+> format: the flag bits and the constants `root*`, `cm*`, `nf*`, `root_A`, `root_B` keep their
+> values, so a later release can add a canary without a format change. Why it is withdrawn: with
+> no limit on value leaving the pool, a bounty no longer outweighs what a forger can take (§13.3.10),
+> and every effect a canary had (a pause, a freeze, a settlement) locks or freezes honest holders'
+> funds, which the ruling of 2026-11-30 rejects.
 
 **Canary root.**
 
@@ -2318,203 +2391,110 @@ its tables of changes accepted from the step 0.9 review and the step 0.7 models,
 results named in brackets; each is SPEC-42 to SPEC-50. The integer arithmetic is implemented in
 `yugen-ref` (`safety.rs`) and fixed by `vectors/safety.json`. No rule uses floating point.
 
+Since 0.6.0 the rules in force are: the turnstile, the block's running debit and the supply identity
+(§13.3.2), the provers' pay (§13.3.3), the pool cap schedule (§13.3.6) and the coinbase record run
+(§13.3.12). §13.3.4, §13.3.5, §13.3.7 to §13.3.9 and §13.3.11 are withdrawn and keep their numbers;
+their text is that of version 0.5.5. §13.3.10 states what the rules in force guarantee.
+
 #### 13.3.1 Parameters
 
-All are provisional (step 1.7, decisions SQ-11, SQ-19, SQ-20, SQ-21); amounts in zatoshi. The
-safety parameters (`RATCHET_*`, `OUTFLOW_*`, `SMALL_WITHDRAWAL_MAX`, `EXIT_MATURITY`,
-`CANARY_ROOT_BOUNTY`, `BOUNTY_*`, `CANARY_RESERVE_*`) are **provisional pending calibration
-(plan step 1.7)**: at the values below they do not meet the incentive constraints R1 to R3 for
-every cap the ratchet reaches (SPEC-130, below), and no release may activate Yugen with values
-that do not.
+Amounts in zatoshi. Since 0.6.0 (SPEC-226, SPEC-227, SPEC-231) the safety parameters are the pool
+cap schedule and the provers' pay. The parameters of 0.5.5's ratchet (`RATCHET_*`), outflow rules
+(`OUTFLOW_*`, `SMALL_WITHDRAWAL_MAX`, `EXIT_MATURITY`, `MATURITY_DOUBLE_PERMILLE`), pause
+(`HALT_SIGNAL_*`, `PAUSE_*`), bounties and reserve (`CANARY_ROOT_BOUNTY`, `BOUNTY_*`,
+`CANARY_RESERVE_*`) and frozen mode (`FROZEN_*`) are withdrawn with their rules; no rule of this
+version reads them, and the fee constraint and the incentive constraints R1 to R3 of 0.5.5 (SPEC-130,
+SPEC-158, SPEC-166), which were stated over them, are withdrawn too.
 
 | Name | Value | Meaning |
 |---|---|---|
-| `RATCHET_C0` | 2,100,000,000,000 (21,000 YEC) | value cap at activation |
-| `RATCHET_P` | 103,680 | blocks per doubling of the value cap |
-| `RATCHET_CMAX` | `64 × RATCHET_C0` | ceiling of the value cap; raised only by a release |
-| `OUTFLOW_WINDOW` | 1,152 | blocks per outflow window |
-| `OUTFLOW_CAP_PERMILLE` | 125 | the window's gross cap `K`, in permille of `cap` at the window's first height (§13.3.5) |
-| `OUTFLOW_IMMEDIATE_PERMILLE` | 250 | the window's immediate budget `Ks`, in permille of `K` |
-| `OUTFLOW_FEE_PERMILLE` | 250 | the window's fee budget `Kf`, in permille of `K`; the pool pays out at most `floor(Kf / OUTFLOW_WINDOW)` of fee income a block (§13.3.5, SPEC-148, SPEC-156, models O-4, O-5); provisional (0.4: 1000; SPEC-158), calibrated in step 1.7 under the fee constraint below |
-| `OUTFLOW_FEE_EXCESS_PERMILLE` (`φ`) | 500 | since 0.4.2 (SPEC-167): a block's fee income above `kf` is paid up to `af = floor(floor(K × φ / 1000) / OUTFLOW_WINDOW)` more, within the room the gross cap has left (`K − G`), and that part is counted to `G` (§13.3.5); provisional, the lead architect's ruling on the models' option (v) |
-| `SMALL_WITHDRAWAL_MAX` (`τ`) | 10,000,000,000 (100 YEC) | largest withdrawal that may be immediate |
-| `EXIT_MATURITY` (`M`) | 1,152 | unpaused blocks before a maturing output is spendable |
-| `MATURITY_DOUBLE_PERMILLE` | 50 | trigger outflow (§13.3.5: the `OUTFLOW_WINDOW` blocks before the output's block, less the fee excess), in permille of the pool, above which `M` doubles |
-| `HALT_SIGNAL_WINDOW`, `HALT_SIGNAL_NEED` | 288, 231 | coinbases looked at, halt tags needed (80 %) |
-| `PAUSE_BLOCKS`, `PAUSE_COOLDOWN` | 1,152, 1,152 | pause length, and the gap after a pause before a new one |
+| `POOL_CAP_SCHEDULE` | per network, an ordered list of entries `(height, cap)`; **on every network at Yugen's activation the one entry `(0, 100,000,000,000,000)`: 1,000,000 YEC** | the cap on the pool balance `B` in force at each height (§13.3.6, SPEC-227); a consensus parameter of the network; a later release raises the cap by adding an entry |
+| `POOL_CAP_MAX` | `MAX_MONEY` = 2,100,000,000,000,000 (21,000,000 YEC) | the largest cap an entry may hold; at it the cap refuses nothing (§13.3.6) |
 | `PROVER_PERMILLE` | 600 | since 0.5.0 (SPEC-202): a bundle's provers' pot `POT_b`, in permille of its applied fees (§13.3.3); replaces `HOST_SHARE_MAX_PERMILLE` (500), retired |
 | `MINER_MIN_PERMILLE` | 200 | since 0.5.0: the least part of every bundle's fees the includer keeps, a constraint on `PROVER_PERMILLE` (below) |
 | `WORK_A[1..4]` | 4, 9, 13, 17 | since 0.5.1 (SPEC-209): work weight of System A's proof of a node of `k` inputs (leaves of a sub-bundle, children of a merge), in units of 0.05 s on the reference card. **Provisional:** 0.85 s for a full node on the card, scaled linearly in `k` (derived, not measured per count) |
 | `WORK_BI_S`, `WORK_BT_S` | 35, 37 | since 0.5.1: work weight of System B's Internal proof and Top proof of a sub-bundle, whatever its leaf count. **Provisional:** 1.755 s and 1.860 s measured on one GPU for full nodes; the four B node kinds share one constraint-system shape, so the count is taken not to matter (to be measured) |
 | `WORK_BI_M`, `WORK_BT_M` | 41, 41 | since 0.5.1: the same for a merge of `k ≥ 2` children (2.036 s and 2.036 s measured); a merge of one carries no record. **Provisional.** Before activation every weight is re-derived on one reference card with a floor-class host (8 cores, 32 GB), each proof kind and input count unloaded, median of ≥ 5 runs, in units of 0.05 s (C-18, restated per proof). `WORK_S` and `WORK_M` of 0.5.0 are retired |
 | `PAY_FRAC_BITS` | 16 | since 0.5.0: fractional bits of the fee density in `u_n` (§13.3.3) |
-| `CANARY_ROOT_BOUNTY` | `RATCHET_C0 / 20` | the canary-root bounty output, outside the pool |
-| `BOUNTY_MIN` | `RATCHET_C0 / 20` | floor of every bounty entitlement |
-| `BOUNTY_FREEZE_PERMILLE`, `BOUNTY_SYSTEM_PERMILLE`, `BOUNTY_RECURSION_PERMILLE` | 100, 50, 50 | bounty entitlement as a share of the pool balance (§13.3.4) |
-| `BOUNTY_AT_CLAIM` | 100,000,000 (1 YEC) | the most a canary claim is paid at its own transaction (SPEC-105) |
-| `BOUNTY_NET_LAMBDA` (`λ`) | 2 | the deferred bounty is reduced by `λ` times the measured over-claim (SPEC-105) |
-| `CANARY_RESERVE_INIT` | `RATCHET_C0 / 10` | the canary reserve at activation, outside the pool; replaces 0.3's four bounty outputs of `RATCHET_C0 / 40` (SPEC-106) |
-| `CANARY_RESERVE_PERMILLE` | 20 | share of every block's applied Yugen fees paid into the canary reserve (SPEC-106) |
-| `FROZEN_CLAIM_WINDOW`, `FROZEN_LATE_WINDOW` | 8,064, 40,320 | frozen-mode claim window, then the late window |
 
-Constraints a release MUST keep: `OUTFLOW_CAP_PERMILLE < 1000` and
-`OUTFLOW_IMMEDIATE_PERMILLE ≤ 1000` (S-5: a cap equal to the value cap lets one window empty a
-full pool); `OUTFLOW_FEE_PERMILLE ≤ 1000`; `OUTFLOW_FEE_EXCESS_PERMILLE ≤ 1000`; `CANARY_ROOT_BOUNTY ≤ BOUNTY_MIN`; `CANARY_CLAIM_MIN ≤ BOUNTY_AT_CLAIM`;
-`BOUNTY_NET_LAMBDA ≥ 2`; every work weight at most 63 (since 0.5.1; the bounds of §13.3.3 rest on it);
-`PROVER_PERMILLE + CANARY_RESERVE_PERMILLE + MINER_MIN_PERMILLE ≤ 1000` (since 0.5.0;
-0.4.9's `HOST_SHARE_MAX_PERMILLE + CANARY_RESERVE_PERMILLE ≤ 1000` is deleted);
-`CANARY_RESERVE_INIT ≥ 4 × BOUNTY_AT_CLAIM`; `EXIT_REVEAL_MIN > REORG_DEPTH_MAX` and
-`EXIT_REVEAL_MIN ≥ ANCHOR_WINDOW + 16` (§2); `EXIT_REFRESH_LEAD < EXIT_REVEAL_MAX`;
-`10 × HALT_SIGNAL_NEED ≥ 8 × HALT_SIGNAL_WINDOW`. What the bounties do and do not guarantee
-against a forger is stated, with the inequality, in §13.3.4.
+Constraints a release MUST keep: every network's `POOL_CAP_SCHEDULE` is well formed (§13.3.6);
+every work weight at most 63 (since 0.5.1; the bounds of §13.3.3 rest on it);
+`PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000` (0.5.0 to 0.5.5 had `CANARY_RESERVE_PERMILLE` as a
+third term; the reserve is withdrawn, SPEC-230). For the deferred exit (§13.1) the release that
+enables it keeps `EXIT_REVEAL_MIN > REORG_DEPTH_MAX`, `EXIT_REVEAL_MIN ≥ ANCHOR_WINDOW + 16` (§2)
+and `EXIT_REFRESH_LEAD < EXIT_REVEAL_MAX`.
 
-**Fee constraint (SPEC-158, SPEC-166, SPEC-167; the step 0.7 models' calibration constraint).** A
-release MUST state the honest load it is designed for **as fee income per block**: `x_h`, the fee
-income (zatoshi, after the reserve share, §13.3.3) of the fullest block the release is designed
-for, at the fee rate expected at that load (fees rise when blocks fill, so a transfer count at
-`BASE_FEE` is not a load: 581 bundled transfers bind at `BASE_FEE`, 72 at `8 × BASE_FEE`). It MUST
-then meet, at every value cap from `RATCHET_C0` to `RATCHET_CMAX`,
+**Release statement.** A release that gives a network a Yugen activation height states, in its
+release notes, that network's `POOL_CAP_SCHEDULE` and the safety statement of §13.3.10 in full. A
+release that adds a schedule entry states the raise height and the new cap, and that every node of
+the network must run it before that height (§13.3.6).
 
-```
-kf + af ≥ x_h,   kf = floor(floor(K × OUTFLOW_FEE_PERMILLE / 1000) / OUTFLOW_WINDOW),
-                 af = floor(floor(K × OUTFLOW_FEE_EXCESS_PERMILLE / 1000) / OUTFLOW_WINDOW)
-```
+#### 13.3.2 Turnstile, running debit, supply identity and undo data (SPEC-42, SPEC-228, SPEC-233; T-1, T-2)
 
-with `K` the window's gross cap at that value cap, and state the load `x_k ≤ kf` that is paid in
-full whatever the window's withdrawals (the part above `kf` is paid only while `G` has room,
-§13.3.5). The budget is per block (§13.3.5), so the constraint is per block and binds on the
-fullest block, not on the window's average: with fee income 1, 1, 1, 5 in a window of four, the
-fullest-block reading pays every unit and a window-total reading would cut the burst (the models'
-functional check, question (a) of their re-check at 0.4.1). 0.4.1 wrote the same constraint as
-`OUTFLOW_FEE_PERMILLE ≥ 1000 × F_h / K` with `F_h = OUTFLOW_WINDOW ×` the honest fee income of one
-block, which is this constraint up to rounding and without `af`. Fee income does not grow with the
-cap while `K` does, so the constraint is tightest at `RATCHET_C0` and loosens as the ratchet runs.
-The cost of `OUTFLOW_FEE_PERMILLE` is a forger's rate: a forger who has broken both proof systems
-extracts at most `K × (1 + OUTFLOW_FEE_PERMILLE / 1000)` a window (§13.3.5, §13.3.10), `1.25 K` at
-250 against `2K` at 0.4's 1000; `OUTFLOW_FEE_EXCESS_PERMILLE` adds nothing to it, since the excess
-is counted inside `K`, and costs honest withdrawal capacity instead (at most `af` a block,
-`φ × K / 1000` a window, taken from `K`). *At the provisional values (informative, recomputed from
-§13.3.5 and §16.2; `safety.json` kinds `fee-budget` and `fee-fill`):* at `RATCHET_C0` (`K` =
-2,625 YEC) `kf` = 56,966,145 and `af` = 113,932,291 zatoshi, so `kf + af` = 170,898,436 zatoshi
-(about 1.709 YEC); a bundled transfer at `BASE_FEE` brings 98,000 zatoshi of fee income, so a
-block is paid in full up to **581** such transfers whatever `G` holds and up to **1,743** while `G`
-has room (217 at `8 × BASE_FEE`); §16.2's full block (4,345) brings 4.2581 YEC. A new pool's honest
-volume is expected far below either; that is an expectation, not a measurement, and step 1.7
-replaces it with one.
+- **The pool balance.** The node keeps the pool balance `B` (per asset; YEC only in version 0), in
+  zatoshi. **At activation `B = 0`** (since 0.6.0, SPEC-231). The activation block still appends the
+  constant `cm*` (§13.2) as leaf 0 of the note tree, so tree positions are those of 0.5.5; it
+  deposits nothing, and no transfer may name `nf*`. (0.3.4 to 0.5.5 read `B = CANARY_VALUE`, the
+  value of a funded canary note that this release does not have, SPEC-127; with no funding behind
+  `cm*`, that reading would let `CANARY_VALUE` be withdrawn that no deposit backs.) After activation
+  `B` changes only when a leaf transfer or a bundled transfer is **applied**, by `−d`, where the
+  transfer's **debit** is
 
-**Incentive constraints (SPEC-130; finding I-3 of the step 0.13 models, provenance: Original,
-the Ycash developers, 2026, `yugen-models` `models/horizon.py`).** A release MUST state the
-detection horizon `N_d` (in outflow windows) and the least pool fraction `β` (pool `B` over the
-value cap `c`) for which the bounty is to make firing a canary at once the best strategy, and
-its parameters MUST then meet, for every value cap `c` from `RATCHET_C0` to `RATCHET_CMAX`, every
-pool `B` with `β·c ≤ B ≤ c` and every `N ≤ N_d`, with `L = 0`:
+  ```
+  d = value_balance + fee          (= vb_out − vb_in + fee)
+  ```
 
-```
-K = floor(c × OUTFLOW_CAP_PERMILLE / 1000),   Ks = floor(K × OUTFLOW_IMMEDIATE_PERMILLE / 1000)
-m = ceil(EXIT_MATURITY / OUTFLOW_WINDOW)
-Q(N) = min(B,  N·Ks + max(0, N − m)·(K − Ks))           most a forger has spent after N windows
-E = max(BOUNTY_MIN, floor(B × BOUNTY_FREEZE_PERMILLE / 1000)),   n = min(BOUNTY_AT_CLAIM, E)
-A = (CANARY_ROOT_BOUNTY − BOUNTY_AT_CLAIM) + (CANARY_RESERVE_INIT − 4 × BOUNTY_AT_CLAIM)
-D = min(E − n, A + L)                                     what firing at once pays beyond n
+  A bundled transfer that is skipped (§15.6, S1 to S3) changes nothing. Nothing else changes `B`:
+  this version has no queue, no voiding, no exit release and no canary claim. Coinbase outputs MUST
+  NOT pay into the pool, and a coinbase is never a Yugen transaction (rule CB-2, §13.3.12).
+- **Turnstile.** After every applied transfer `0 ≤ B ≤ MAX_MONEY`. A block in which an applied
+  transfer would take `B` outside that range is invalid (node lines: `bad-yugen-turnstile`). The
+  lower bound is the guarantee that the pool never pays out more than was paid in (§13.3.10).
+- **Rule DR, the block's running debit (since 0.6.0, SPEC-228).** For a block, the running debit
+  `D` starts at 0 and, in block order, grows by `d` at every leaf transfer and at every **applied**
+  bundled transfer (a skipped transfer adds nothing). After each of them
+  `−MAX_MONEY ≤ D ≤ MAX_MONEY`; a block in which `D` leaves that range is invalid
+  (`bad-yugen-turnstile`). With `B_0` the pool balance before the block, the balance at any point
+  of the block is `B_0 − D`. The rule rejects no block that the turnstile accepts: `B_0` and
+  `B_0 − D` are both in `[0, MAX_MONEY]`, so `D` is in `[−MAX_MONEY, MAX_MONEY]`. It is stated so
+  that the bounds of every sum a node forms do not rest on the order in which an implementation
+  evaluates its checks: a transfer's `value_balance` is in `[−MAX_MONEY, MAX_MONEY]` (§7.1) and its
+  `fee` is below `2^20` (§16.1), so `|d| < MAX_MONEY + 2^20`; then `D + d` before its check,
+  `B_0 − D`, and the amount `B_0 − D − d` that S3 and the cap compare (§13.3.6) are each within
+  `±(3 × MAX_MONEY + 2^20)`, below `2^53`, in signed 64-bit integers, at every cap up to
+  `POOL_CAP_MAX`. A node checks DR and the turnstile at the same point and reports either as
+  `bad-yugen-turnstile`.
+- **Supply identity (since 0.6.0, SPEC-233; ZIP 209 with the Yugen pool).** After every block from
+  activation,
 
-(R1)  Q(N) ≤ D
-(R2)  L = 0  or  E − n ≥ A + L
-(R3)  BOUNTY_NET_LAMBDA ≥ 1   (BOUNTY_NET_LAMBDA ≥ 2 above keeps it)
-```
+  ```
+  total supply = transparent + Sprout + Sapling + Orchard + B
+  ```
 
-`A` is the bounty sources outside the pool at activation (§13.3.4: the canary-root output's
-rest and the reserve's free part); fee income only raises it, so the activation value is the
-one to check. `L` is honest value never claimed in a settlement, which consensus cannot
-measure (§13.3.4, item 1): with `L > 0` the region needs R2, and the gain over firing at once
-is at most `L`. Within R1 to R3, with the settlement rule of §13.3.9, no quiet theft over up
-to `N` windows followed by firing pays more than firing at once (`yugen-ref`
-`safety::incentive_region`, `safety.json` kind `incentive-region`, checked against the models'
-closed form at every vector).
-
-What the inequalities say, plainly:
-
-- **At the provisional values above they hold for one outflow window only** (`N_d = 1`), and
-  only with the pool at least `κι/σ = 0.125 × 0.25 / 0.1 = 31.25 %` full (a little more, by
-  `n`), except at caps up to about `1.6 × RATCHET_C0`, where `BOUNTY_MIN` alone covers one
-  window's `Ks` (and for pools below `BOUNTY_MIN − n`, which hold less than the bounty). R1 as
-  written, with `A` the sources outside the pool, holds only up to a value cap of about `4.79 ×
-  RATCHET_C0`, above which `Ks` exceeds `A`. **R1 is a sufficient condition, not the region
-  itself** (SPEC-149, model finding I-5): since SPEC-127 the pool holds the funded note's
-  `CANARY_VALUE`, nobody can claim it while the note is unspent, and the root can be fired only
-  while it is unspent (spending it freezes the pool), so the settlement's remainder `R`, the third
-  bounty source (§13.3.9), holds it whenever the root is fired. What firing the root at once pays
-  beyond `n` is therefore `min(E − n, A + CANARY_VALUE + L)`, and with the note counted the region
-  reaches a value cap of about **`6.32 × RATCHET_C0`** (132,671 YEC: `Ks ≤ A + CANARY_VALUE`) with
-  one window (`yugen-models` `horizon`, cap `6 C0` full clean, `6.5 C0` violated, both checkers).
-  A release may check its parameters against R1 as written (sufficient) or against the counted
-  form; either way it states which.
-- **The funded-note case.** A forger who broke both systems can instead spend the funded note at
-  once, which pays it `CANARY_VALUE + min(E − n, A + n)`: against that act the region is wider
-  (every pool up to about `3.12 × RATCHET_C0`, and above it a least pool fraction from 16.1 % at
-  `3.14 C0` rising to 23.7 % at `6.3 C0`), but a forger who fires during a pause has only the
-  root (the funded-note spend is a transfer), so R1 is stated for the root. For `N = 2` they fail at every cap for every pool above `BOUNTY_MIN`, full pool included
-  (`Q(2) = min(B, 0.15625 c)` against `E − n < max(BOUNTY_MIN, 0.1 B)`).
-- **No setting covers every horizon**: `Q(N)` grows with `N` up to `B`, while `D ≤ E ≤ σB < B`.
-  A release chooses `N_d`; quiet theft over a longer horizon is bounded by §13.3.5, not by the
-  bounty.
-- **The reserve must grow with the cap.** R1 needs `A ≥ Q(N_d)` at the largest cap, and `Q`
-  is a share of the cap while `A` is a fixed amount at activation: `CANARY_RESERVE_INIT` and
-  `CANARY_ROOT_BOUNTY` sized for `RATCHET_CMAX`, or a reserve share of fees calibrated to
-  reach it before the cap does, or a ceiling a release raises only together with the reserve.
-- **Informative example, not the chosen values.** The calibration point the models checked
-  clean (`yugen-models` `horizon/I-2 fix, calibrated`, 290,602 states in both checkers):
-  `OUTFLOW_CAP_PERMILLE = 20` (`κ = 0.02`), `OUTFLOW_IMMEDIATE_PERMILLE = 250`,
-  `BOUNTY_FREEZE_PERMILLE = 150` (`σ = 0.15`), sources `A = 0.35 c`, maturity of two windows,
-  six windows, full pool (`safety.json`, `calibrated-example-c0-full-six-windows`: `Q(6) =
-  0.09 c ≤ D`). It meets R1 for a full pool only; at half full it fails
-  (`calibrated-example-c0-pool-50-percent-six-windows`). Step 1.7 chooses the values.
-
-#### 13.3.2 Turnstile and undo data (SPEC-42; T-1, T-2)
-
-- The node keeps the pool balance `B` (per asset; YEC only in version 0). **At activation
-  `B = CANARY_VALUE`** (SPEC-127, model finding K-2): the activation block appends the funded
-  canary note `cm*` as leaf 0 (§13.2) and deposits its value from the activation parameters'
-  funding, as it creates the canary-root bounty output and the canary reserve (§13.3.4), so
-  that every note in the tree is backed from the first block (Theorem V′ of
-  `statement-theorem.md`: `Σ S = B − (exits accepted but not yet released)`). After
-  activation it changes only as follows (SPEC-96, SPEC-97, SPEC-100; models B-1, B-2, O-1):
-  - an applied leaf or bundled transfer changes it by `vb_in − vb_out − fee`, a queued
-    withdrawal included: a queued withdrawal is debited once, when it is applied;
-  - a released exit claim (normal mode) debits its amount, whether its output is immediate,
-    maturing or queued;
-  - frozen-mode entry credits the amount of every output and queue entry it voids (fee
-    income and host outputs included), so that `B_f` backs the claims voiding creates;
-  - serving a queue entry does **not** change it: serving counts the entry to `G` and starts
-    its output's maturity.
-
-  A canary claim of any kind does not change it (§13.2). A block that would take `B` below
-  zero at any transaction is invalid. Coinbase outputs MUST NOT pay into the pool. (Version 0.3
-  read "a served queue entry debits its amount", which with the debit at application took a
-  queued withdrawal from `B` twice; and voiding moved no value, so voided outputs were claims
-  on a pool that did not hold them. Versions 0.3.1 to 0.3.3 did not state `B` at activation,
-  and Theorem V′ read `Σ S = B + CANARY_VALUE − …`, so `B` did not hold the funded note's
-  value: a forger who spent only the funded note, forging no value, was paid its exempt
-  withdrawal from honest value and claimed its output notes from it too, and the honest
-  holders paid up to `CANARY_VALUE` for the act the bounty rewards; `safety.json` kind
-  `funded-note-firing`, rule `0.3.3`.)
+  with each term the chain value of its pool, and a block that breaks the identity, or that takes
+  any term below zero, is invalid. Per block, with `F_tx` the block's transaction fees, in which a
+  Yugen transaction counts the `fee` of each **applied** transfer and nothing for a skipped one:
+  the supply changes by the coinbase's outputs less `F_tx`; an applied transfer changes the
+  transparent value and `B` together by exactly `−fee` (a leaf: rules 1b and 1c of §7.9; a bundled
+  transfer: rule B1 and the balance equation of §15.5); a skipped transfer changes neither, and
+  **its fee is not a block fee**: it is not claimable by the coinbase, it is not subtracted from the
+  pool, and it is not in the supply's change. (A node that computes a bundle transaction's fee from
+  all its records adds the skipped transfers' fees back.) The identity is what protects the rest of
+  the supply from a failure inside the pool (§13.3.10): value leaves `B` only into transparent
+  outputs or fees, and no more of it than `B` holds.
 - A transfer's two nullifiers differ (C0, §7.1).
 - **Undo data.** For each block the node records, per Yugen transaction, the indices of the
-  transfers that were applied, the nullifiers each added (including those of exit reveals), the
-  number of commitments appended, `B` before the block, the window totals `G` and `I` (version 0.4 also kept the window's fee outflow `F_w`, which
-  0.4.1 drops with the window fee counter, SPEC-156: the fee budget is per block and needs no
-  state), and the window index before the block (every block, with or without a bundle: SPEC-98, model B-3),
-  the queue as it was (entries served, added or voided), the outputs whose maturity serving
-  started, the outputs voided and the claims voiding made, the canary reserve before the
-  block, and the exit, pause, bundle-only-halt, system-canary, bounty-claim and frozen-mode
-  state changes (since 0.4.2 including a network upgrade's clear and re-arm of canary records and
-  `unfired` at its activation block, SPEC-163, SPEC-164; the fee excess is in `G`, SPEC-167). For a bundle it records, in addition, the transparent inputs spent (with
+  transfers that were applied, the nullifiers each added, the number of commitments appended, and
+  `B` before the block. For a bundle it records, in addition, the transparent inputs spent (with
   their coins) and the transparent outputs created, which are those of applied transfers only
   (§15.6, B9); since 0.5.5 its applied mask also records the S2 skips a rule module decided
-  (a tracked coin, SPEC-215) and the coinbase-coin skips (SPEC-216), and re-validating an active-chain
-  block reads the module's decisions from it (§15.6). Disconnecting a block reverses exactly what the record lists. It
-  MUST NOT derive the nullifiers to remove from the transactions' contents: a skipped transfer
-  carries a nullifier that an earlier transfer spent, and removing it would un-spend that note
-  (T-2).
+  (a tracked coin, SPEC-215) and the coinbase-coin skips (SPEC-216), and re-validating an
+  active-chain block reads the module's decisions from it (§15.6). Disconnecting a block reverses
+  exactly what the record lists. It MUST NOT derive the nullifiers to remove from the transactions'
+  contents: a skipped transfer carries a nullifier that an earlier transfer spent, and removing it
+  would un-spend that note (T-2). (To 0.5.5 the record also held the window totals `G` and `I`, the
+  window index, the queue, voided outputs, the canary reserve and the pause, halt, canary and
+  frozen-mode state; none of that state exists in this version.)
 
 #### 13.3.3 Provers' pay in a bundle (SPEC-43, SPEC-76, SPEC-202, SPEC-204; T-3)
 
@@ -2571,571 +2551,223 @@ and the rest of `F_b` stay with the includer (the block's miner).
 **Payment (node rule).** For a block, let `P_s` be the sum, over its bundles in block order and their
 claimed records in record order (nodes in preorder, a node's slots in the order `A`, `I1`, `I2`, `T`;
 §15.4), of the pay owed to script `s`; the scripts are taken in **first-paid order**, the order in
-which a claimed record with `pay(q) > 0` first names them. With `F` the
-block's applied Yugen fees (leaf and bundled), `floor(F × CANARY_RESERVE_PERMILLE / 1000)` is paid
-into the canary reserve (§13.3.4) and is no output; the rest, `x = F − floor(F ×
-CANARY_RESERVE_PERMILLE / 1000)`, is the block's **fee income**. Since 0.4 the pool's fee outflow is
-budgeted (§13.3.5, "Fee outflow"; SPEC-148), and since 0.4.1 per block (SPEC-156): of `x`, `p =
-min(x, kf)` is paid out, with `kf = floor(Kf / OUTFLOW_WINDOW)` the block's fee budget, and since
-0.4.2 up to `af` more counted to `G` (SPEC-167, `p = p0 + e` in §13.3.5), and `x − p` is paid into
-the canary reserve. The **value** of script `s` is `v_s = floor(P_s × p / x)` (`x > 0`; exactly `P_s`
-while the budget does not bind, `p = x`; the product `P_s × p` < 2^128). The **record run** is the
-list of `(s, v_s)` with `v_s > 0`, in first-paid order: a script whose value is 0 has no output and
-its pay stays with the includer (no zero-value output). The coinbase MUST carry the record run as
-§13.3.12 says, and the miner's Yugen fee income is `p` less the run's values. These outputs are fee
-income from Yugen transfers: they mature and can be voided as §13.3.5 says, like any coinbase
-output of Yugen fee income. `safety.json` kinds `fee-outflow`, `fee-outflow-window` and
-`fee-budget` fix the outflow arithmetic; kind `host-fees` HF-1 to HF-10 the pay (HF-9: single slots
-claimed; HF-10: the largest density).
+which a claimed record with `pay(q) > 0` first names them. Let `F` be the block's applied Yugen fees,
+leaf and bundled; the fee of a skipped transfer is not among them (§13.3.2). **Since 0.6.0 the whole
+of `F` is fee income of the block (SPEC-230):** the coinbase claims it as it claims transparent and
+Sapling fees, nothing is paid into a reserve, and no budget applies. (0.4 to 0.5.5 paid
+`CANARY_RESERVE_PERMILLE` of `F` into a canary reserve and paid out at most a per-block budget `p` of
+the rest `x`; in those versions' terms this version has `x = p = F`.) The **value** of script `s` is
+`v_s = P_s`, unscaled. The **record run** is the list of `(s, v_s)` with `v_s > 0`, in first-paid
+order: a script whose value is 0 has no output (no zero-value output). The coinbase MUST carry the
+record run as §13.3.12 says, and the miner's Yugen fee income is `F` less the run's values. The run's
+outputs and the miner's are ordinary coinbase outputs: Ycash's coinbase maturity applies to them as
+to the subsidy, and no Yugen rule locks, delays or voids them. `safety.json` kind `host-fees` HF-1
+to HF-10 fixes the pay (HF-8, restated at 0.6.0: the run of a block, unscaled, with a script whose
+pay is 0 left out; HF-9: single slots claimed; HF-10: the largest density).
 
-**Miner floor (stated against `p`).** Every `POT_b ≤ PROVER_PERMILLE × F_b / 1000`, so `Σ_s P_s ≤
-600/1000 × F`, and `x ≥ F × 980/1000`; the run's values add up to at most `p × 600/980`, and the
-includer keeps at least `p × (1 − 600/980) = p × 380/980`, more than 387‰ of `p`. The constraint
-`PROVER_PERMILLE + CANARY_RESERVE_PERMILLE + MINER_MIN_PERMILLE ≤ 1000` (600 + 20 + 200, §13.3.1)
-keeps it above `MINER_MIN_PERMILLE` of the bundle fees in every case; the floor is of `p`, not of
-`F`, when the budget binds.
+**Miner floor.** Every `POT_b ≤ PROVER_PERMILLE × F_b / 1000`, so the run's values add up to at most
+`600/1000` of the bundles' applied fees, and the includer keeps at least `400/1000` of them, with
+every unclaimed record's pay and every truncation residue besides, and the whole of the leaf
+transfers' fees. The constraint `PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000` (600 + 200, §13.3.1)
+keeps the includer's part above `MINER_MIN_PERMILLE` of the bundle fees in every case.
 
 Retired in 0.5.0: the host's share and its cap `HOST_SHARE_MAX_PERMILLE`, the explicit-range host-fee
 list of 0.4.9 (`Overlap`, `Gap`, `Range` and `Share` as host-fee errors; ranges follow from the
-counts, §15.4), and the constraint `HOST_SHARE_MAX_PERMILLE + CANARY_RESERVE_PERMILLE ≤ 1000`. The
+counts, §15.4), and the constraint `HOST_SHARE_MAX_PERMILLE + CANARY_RESERVE_PERMILLE ≤ 1000`.
+Withdrawn in 0.6.0: the reserve share of `F`, the fee budget and the scaling `floor(P_s × p / x)`. The
 design's `MERGE_PERMILLE` (a fixed merge share, revision 3) was never in the specification and is not
 introduced. Retired in 0.5.1: the node weights `WORK_S` and `WORK_M` (one weight a node), replaced by
 the per-proof weights.
 
-#### 13.3.4 Canaries and their bounties (SPEC-44, SPEC-84, SPEC-102, SPEC-105 to SPEC-107, SPEC-127, SPEC-129 to SPEC-131; S-1, R-14, R-15, C-1, K-1, I-1, K-2, I-2, I-3)
+#### 13.3.4 Canaries and their bounties (withdrawn from this release, SPEC-231)
 
-| Canary | Fires when | Takes effect at that transaction as | Paid at the claim from | Share |
-|---|---|---|---|---|
-| canary root | a valid canary-root claim (§13.2) | frozen mode | the canary-root bounty output (`CANARY_ROOT_BOUNTY`) | `BOUNTY_FREEZE_PERMILLE` |
-| funded note | `nf*` enters the nullifier set | frozen mode | the pool: the spend's exempt withdrawal | `BOUNTY_FREEZE_PERMILLE` |
-| system A, system B | a valid single-system claim (§13.2.1) while the other system's break does not stand | canary pause (§13.3.7) | the canary reserve | `BOUNTY_SYSTEM_PERMILLE` |
-| system A, system B | a valid single-system claim while the other system's break stands (K-1) | frozen mode | the canary reserve | `BOUNTY_FREEZE_PERMILLE` |
-| recursion A, recursion B | a valid recursion claim (§13.2.2) | bundle-only halt (§13.3.11) | the canary reserve | `BOUNTY_RECURSION_PERMILLE` |
+**Withdrawn from this release since 0.6.0.** The six canaries, their effects (a canary pause, frozen
+mode, the bundle-only halt), the bounty entitlements and claims, the canary-root bounty output, the
+canary reserve `Rc` and its share of fees, the funded note's exempt withdrawal, the re-arming of a
+canary at a network upgrade and the activation funding are not part of this release (SPEC-44,
+SPEC-84, SPEC-102, SPEC-105 to SPEC-107, SPEC-127, SPEC-129 to SPEC-131, SPEC-149, SPEC-162 to
+SPEC-164 and SPEC-172 are withdrawn from it). No transaction is a valid canary claim (§13.2), no
+value is set aside at activation, and no part of any fee is withheld (§13.3.3). The text of this
+section is that of version 0.5.5.
 
-- Every effect holds **from that transaction**: each later transaction of the same block is
-  validated in the new state. Each of the six canaries fires at most once.
-- The funded canary note may be spent only by a leaf transfer whose `vb_out` is exactly
-  `BOUNTY_AT_CLAIM` (SPEC-107); that withdrawal is exempt from the outflow cap, exit maturity
-  and voiding, so its finder is paid although the pool freezes in the same transaction (R-14).
-  The rest of the note's value stays in the pool, in the transfer's output notes, and is
-  claimed in the settlement like any note. Both are paid from the note's own value, which the
-  pool holds from activation (`B = CANARY_VALUE`, §13.3.2, SPEC-127), so firing the funded
-  note alone costs the honest holders nothing (model K-2: `FiringAloneCostsAliceNothing`).
-  (Version 0.3 required `vb_out ≥ CANARY_VALUE` with
-  no upper limit: whoever can spend the note, which takes a forged proof, could withdraw the
-  whole pool balance, exempt from every limit, in the transaction that freezes it.)
-- Bounty outputs and the canary reserve are outside the pool; a claim never changes the pool
-  balance (C-1).
-- **Entitlement.** With `B` the pool balance before the firing transaction, the finder's
-  entitlement is `E = max(BOUNTY_MIN, floor(B × share / 1000))`: a share of the pool, with a
-  floor for a small pool.
-- **Paid at the claim** (SPEC-105, the lead architect's rule for I-1): `now`, the claim's
-  transparent output total, which the claim rules bound by `CANARY_CLAIM_MIN ≤ now ≤
-  BOUNTY_AT_CLAIM` (for the funded note, its exempt withdrawal, exactly `BOUNTY_AT_CLAIM`).
-  It is enough for fees and nothing more.
-- **Bounty claim.** The rest, `E − now`, is recorded as a bounty claim for the script of the
-  firing transaction's first transparent output. A freezing canary's bounty claim is paid only
-  by the frozen-mode settlement, last, net of `λ = BOUNTY_NET_LAMBDA` times the measured
-  over-claim (§13.3.9). A pausing canary's bounty claim (single-system or recursion) is paid
-  from the canary reserve by the release that confirms the break, at that release's
-  activation height; if the pool enters frozen mode first, it is settled with the others in
-  §13.3.9.
+Why: the bounty argument compared the bounty with what a forger could take within the outflow
+limits. With no limit (§13.3.5) a forger can take the whole pool at once, so the bounty outweighs
+theft only while the pool is smaller than the bounty; what would remain is an alarm for an honest
+finder, and its effects (pause, freeze) lock honest holders' funds. The flag bits stay reserved so
+that a later release can add an alarm without a format change (§7.1, §13.2).
 
-**The canary reserve (SPEC-106).** A consensus balance `Rc` outside the pool, like the pool
-balance `B` a value held by the chain rather than in any output.
+#### 13.3.5 Outflow (withdrawn, SPEC-226)
 
-- `Rc = CANARY_RESERVE_INIT` at activation, funded as the activation parameters fund the other
-  bounty outputs (SQ-47); it replaces the four 0.3 bounty outputs of the single-system and
-  recursion canaries, whose sum it equals.
-- Every block adds `floor(F × CANARY_RESERVE_PERMILLE / 1000)`, `F` being the block's applied
-  Yugen fees (§13.3.3). That amount was already debited from `B` as fee; it is not paid to the
-  coinbase.
-- The reserve keeps back `BOUNTY_AT_CLAIM` for each of the four pausing canaries that has not
-  fired: its **free** part is `max(0, Rc − unfired × BOUNTY_AT_CLAIM)`. Since `Rc` starts at
-  `CANARY_RESERVE_INIT ≥ 4 × BOUNTY_AT_CLAIM` and only claims spend below the free part, every
-  pausing canary's claim can be paid at its transaction whatever was paid before.
-- A pausing canary's claim pays its outputs (`now`) from `Rc` and lowers `unfired` by one.
-- **Re-arm (SPEC-164, since 0.4.2).** When a network upgrade clears the record of a single-system
-  canary (or a recursion canary) that has fired (§13.2.1, SPEC-163), at its activation height and
-  before anything else the activation block does with the reserve: `unfired` rises by one, and the
-  upgrade's activation funding brings `Rc` up to `unfired × BOUNTY_AT_CLAIM` if it is below, funded
-  as the activation parameters funded `Rc` at Yugen's activation (SQ-47). Before the clear `Rc ≥
-  unfired × BOUNTY_AT_CLAIM` (below), so the funding is at most `BOUNTY_AT_CLAIM` a re-armed canary;
-  then the release's confirmed bounty claims are paid from the free part, which already excludes the
-  re-armed canary's amount. So every unfired canary's claim stays payable at its transaction across
-  any number of upgrades (`safety.json` kind `canary-reserve-rearm`).
-- A release that confirms a pausing canary's break pays its bounty claim from the free part,
-  in firing order, as coinbase outputs of the release's activation block (like the provers' record run,
-  §13.3.3); what the free part cannot cover stays recorded and is paid at the end of each later
-  block as the reserve grows, in firing order, until it is paid in full or settled in frozen
-  mode.
-- At a frozen-mode settlement the free part is a bounty source (§13.3.9).
-- Conservation: transparent value plus `B` plus `Rc` plus the unspent bounty outputs changes
-  only by burns (exit commit fees), by coinbase subsidy, and by the activation funding of each
-  network upgrade: Yugen's, which creates `B = CANARY_VALUE`, `Rc` and the canary-root output
-  together (SPEC-127), and a later upgrade's, at most `BOUNTY_AT_CLAIM` for each canary it re-arms
-  (SPEC-164; stated since 0.4.3, SPEC-172, model finding R-2); exactly so from activation. The undo
-  data records `Rc` and `unfired` before each block.
+**Withdrawn since 0.6.0: free movement** (lead architect, 2026-11-30). No rule limits, delays or
+locks value leaving the pool:
 
-**What the bounty guarantees (I-1, I-2).** For a freezing canary, write `E` for the
-entitlement, `now` for what the claim pays at once, `λ = BOUNTY_NET_LAMBDA`, `O` for the
-over-claim measured at settlement and `A` for what the bounty sources hold (§13.3.9). Since
-0.3.4 the deferred part is capped by its sources before it is netted (SPEC-129), so a finder
-who first takes `T > 0` out of the pool with forged transfers and then fires receives at most
+- there is no outflow window, no gross cap `K`, no immediate budget `Ks` and no totals `G`, `I`;
+- a withdrawal of any amount the pool holds is valid, in a leaf transfer and in a bundle: the
+  failures "a withdrawal above `K`" are gone (node lines' `bad-yugen-withdrawal-above-k` and
+  `bad-yugen-bundle-withdrawal-above-k`; rule B6's first clause, §15.6);
+- no withdrawal is classified: there is no immediate, maturing or queued class, no exit maturity
+  and no doubling of it, no queue and no queue service, and no output of a withdrawal is locked. Its
+  transparent outputs are ordinary outputs, spendable in the next transaction;
+- fee income is not budgeted: there is no `Kf`, `kf`, `af`, no fee excess and no fee outflow rule
+  (§13.3.3);
+- the extraction bound and the worst-case exit delay of 0.5.5 are not claims of this version
+  (§13.3.10 states what is).
+
+The decisions SPEC-45, SPEC-83, SPEC-96, SPEC-98 to SPEC-101, SPEC-128, SPEC-148, SPEC-156, SPEC-158,
+SPEC-161, SPEC-166, SPEC-167, SPEC-170 and SPEC-171 are withdrawn. The text of this section is that
+of version 0.5.5.
+
+What still bounds a withdrawal: the turnstile (the pool holds the amount, §13.3.2); the transfer's
+fee (§16.1); the transfer's shape, at most two notes spent and two made (§7.1), so value held in `n`
+notes leaves in about `n / 2` transfers; block space (§16.2); and the anchor rules, which apply to
+every spend (§8). Why the limits are withdrawn: they slowed every honest exit by the same delay they
+imposed on a forger, and a holder of a large balance could not leave at all at the first cap. What
+is given up is stated in §13.3.10.
+
+#### 13.3.6 The pool cap schedule (SPEC-227; replaces the value-cap ratchet, SPEC-46)
+
+The cap on the pool balance is a consensus parameter of each network, `POOL_CAP_SCHEDULE`: an
+ordered list of entries `(height, cap)`, `height` a block height and `cap` an amount in zatoshi.
+
+**Well-formed.** A schedule is well formed if and only if all of these hold:
+
+1. it has at least one entry;
+2. the first entry's height is 0 (Yugen's rules apply only from its activation, so the first entry
+   applies from the activation height, whatever that height is);
+3. the heights rise strictly from each entry to the next;
+4. the caps never fall from each entry to the next;
+5. every cap is in `[0, MAX_MONEY]` (`POOL_CAP_MAX` = `MAX_MONEY` = 2,100,000,000,000,000 zatoshi,
+   21,000,000 YEC).
+
+A node MUST refuse to start with a schedule that is not well formed.
+
+**The cap in force.**
 
 ```
-P(T) = T + now + max(0, min(E − now, A) − λ·O)
+cap(h) = the cap of the last entry whose height is at or below h
 ```
 
-and, with `D = min(E − now, A)` (what firing at once pays beyond `now`), the theft measured in
-full (`O = T`) and `λ = 2`:
+Rule 2 makes it defined at every height. On every network, at Yugen's activation, the schedule is
+the one entry `(0, 100,000,000,000,000)`: **1,000,000 YEC**, flat, with no ratchet. (Test networks
+whose chains cannot reach that amount may run another well-formed schedule, set by a test option;
+that option is not part of these rules.)
 
-```
-λ·T ≤ D:   P(T) = now + D − (λ − 1)·T = now + D − T  <  now + D = P(0)
-λ·T > D:   P(T) = T + now,  which is  < P(0)  exactly when  T < D
-```
+**Rules.** At a block of height `h`, with `B_0` the pool balance before the block and `D` the
+block's running debit (§13.3.2):
 
-So firing at once strictly beats stealing first and then firing for every theft `0 < T < D`,
-whatever the horizon over which `T` was taken, and whether or not the sources hold the whole
-entitlement. For `T ≥ D` the deferred part is netted to zero and firing adds only `now` to the
-theft: the bounty no longer competes with continued theft, and what limits that theft is the
-outflow bound of §13.3.5, not the bounty. (Versions 0.3.1 to 0.3.3 paid `min(max(0, E − now −
-λ·O), A)`, netting first: once the sources held less than `E − now`, which they do from a full
-pool of about `1.5 × RATCHET_C0` unless fees have grown the reserve, a theft with `λ·T ≤ E −
-now − A` was netted against value the sources could not pay and cost the finder nothing,
-`P(T) = T + now + A > P(0)`; model finding I-2, `safety.json` kind `bounty-netting-trace`.) A
-forger who steals for `N` windows before anyone else fires takes at most `Q(N)` (§13.3.1);
-firing at once dominates stealing first for `N` windows exactly within the incentive region
-R1 to R3 of §13.3.1 (SPEC-130, model finding I-3), which at the provisional values holds for
-one window only, and only with the pool at least 31 % full; the lead architect sets the
-parameters for the detection horizon the design relies on (step 1.7).
+- **Leaf deposit.** After a leaf transfer is applied, the turnstile and rule DR checked first
+  (`bad-yugen-turnstile`), if it is a deposit (`value_balance < 0`) and `B > cap(h)`, the block is
+  invalid (node lines: `bad-yugen-value-cap`).
+- **Bundled deposit (S3, §15.6).** A bundled deposit (`value_balance < 0`) for which
+  `B_0 − D − d > cap(h)`, with `D` as the earlier leaf transfers and applied bundled transfers of
+  the block left it and `d` the deposit's debit, is **skipped**: it is not applied, no value moves,
+  and its fee is not a block fee (§13.3.2). S3 is decided before the turnstile and rule DR are
+  checked for that transfer.
+- **Withdrawals.** The cap never refuses and never skips a transfer with `value_balance ≥ 0`. A
+  withdrawal with `B` at the cap is valid.
 
-**What "measured over-claim" is.** `O = max(0, V + CANARY_VALUE × u − B_f)` at the end of
-the late window, where `V` is the total face value of every frozen-mode claim of rounds 1 and 2
-(note exits, voided outputs and queue entries, exit claims released in frozen mode), `B_f` is
-the pool balance at the freeze after the voiding credit (§13.3.2), and `u = 1` while the funded
-canary note is unspent (`nf*` not in the nullifier set at the end of the late window), else 0
-(SPEC-131). It counts theft wherever the stolen value went:
+Since the caps never fall and only a deposit can raise `B`, `B ≤ cap(h)` after every block.
 
-- value that left the pool before the freeze, by a withdrawal, a released exit claim (now a
-  withdrawal, O-1), or a fee or host output, was debited from `B` through the turnstile and
-  the outflow records, so `B_f` is short by it while the honest notes it was taken from still
-  claim their face value;
-- value still in the pool as forged notes counts when the forger claims them;
-- unmatured outputs and queue entries are credited back to `B` and claimed at the same
-  amount, so voiding neither adds to nor hides an over-claim (B-2);
-- the funded canary note's value is in `B` from activation (SPEC-127) and nobody can claim it
-  while it is unspent (its spend and its exit both need an opening of `auth*`), so the term
-  `CANARY_VALUE × u` counts it as claimed. Without the term it would sit in `B_f` as honest
-  value never claimed (item 1 below, with `L = CANARY_VALUE`) and hide a theft of up to
-  `CANARY_VALUE` from `O`: a forger who stole `T ≤ CANARY_VALUE` and fired the canary root
-  would keep the whole deferred part (`safety.json` kind `canary-value-masking`: at a full pool at
-  `RATCHET_C0`, 21,000 YEC with the note, stealing 500 YEC and firing paid 2,550 YEC against
-  2,100 for firing at once, and pays 1,550 under the term; SPEC-149, model finding V-1). Once the note
-  is spent its value is in its output notes, which are claims like any other, and once it
-  exits its claim is in `V`; either way `u = 0`.
+**Raising the cap.** A later release raises the cap by adding **one entry** `(raise height, new
+cap)` to the network's schedule, on every node line, with a cap of at most 21,000,000 YEC. Nothing
+else changes: no new branch ID, no state, no transaction format. A raise loosens a consensus rule,
+so **every node of the network MUST run that release before the raise height**: a node without the
+entry rejects the first block in which `B` passes the old cap and leaves the chain there, at a
+block nobody can predict. The release notes state the height and this requirement. A lower cap is
+never scheduled (rule 4): it could not be enforced on value already inside the pool.
 
-What can hide theft from `O`, and what closes it:
+**Why a schedule and not one constant.** The cap decides S3. If a release changed a constant, a
+node re-validating old blocks would apply bundled deposits that the chain had skipped and reject
+its own history. A raise therefore takes effect at a height, and the schedule is that and nothing
+more.
 
-1. **Honest value that is never claimed.** With `L` the face value of honest notes and voided
-   outputs not claimed by the end of the late window, `O = T − L` (floored at 0), and a finder
-   who stole `T ≤ L` keeps the whole deferred part the sources hold. Outside the regime
-   `T ≥ D` above, the gain over firing at once is at most `L` (zero while the sources bind,
-   `E − now ≥ A + L`: incentive constraint R2 of §13.3.1). Consensus cannot measure `L` (note
-   values are hidden); the unspent funded note, whose value is known, is counted instead
-   (SPEC-131, above). Partly closed by
-   the 48,384 blocks of the two windows and a wallet rule: in frozen mode a wallet commits and
-   reveals every note it holds so that each claim is released within `FROZEN_CLAIM_WINDOW`.
-   Lost keys and abandoned notes remain; listed for the lead architect.
-2. **Censored reveals.** A forger who also controls block production can keep honest reveals
-   out of both windows, which raises `L` by force. The late window is long (40,320 blocks), so
-   this needs sustained majority censorship, which also blocks every other use of the chain;
-   listed for the lead architect with item 1.
-3. **Theft through exits held in the hold.** Closed: X-4's fix (SPEC-103) leaves no claim held
-   past the late window by a third party.
-4. **A bounty taken while forging goes on.** A forger who broke both leaf systems and fires
-   both single-system canaries now freezes the pool at the second claim (K-1), and both
-   bounty claims are netted at the settlement. One who fires only one of them pauses the pool
-   and could forge once the pause ends, then collect that canary's deferred part from the
-   release that confirms the break, which is not netted because nothing is measured before a
-   freeze. Partly closed: the forgery needs the other system broken too, which nobody has
-   shown; theft before the release is bounded by §13.3.5; miners may renew the canary pause
-   (§13.3.7) until the release comes, which leaves no window to forge in. Listed for the lead
-   architect: whether a confirming release pays the deferred part only after the pool has
-   stayed paused until it, or only at a later settlement.
-5. **Theft paid out as bounty.** Bounty claims are paid after every holder's claim and from the
-   remainder; a bounty claim is never a frozen-mode claim and never counts in `V`. Closed.
+**At `cap = MAX_MONEY`.** For a leaf deposit the value-cap failure is unreachable: a deposit that
+would take `B` above `MAX_MONEY` fails the turnstile first (`bad-yugen-turnstile`). For a bundled
+deposit S3 would still skip one that takes `B` above `MAX_MONEY`, and no chain that keeps the
+supply identity (§13.3.2) holds such a deposit, since its inputs are part of the supply. A cap of
+21,000,000 YEC is thus the same as no cap. Every sum these rules form is within the bounds of rule
+DR at every cap up to `POOL_CAP_MAX`.
 
-#### 13.3.5 Outflow: gross cap, immediate budget, maturity, queue (SPEC-45; S-5, S-6, Q-1)
+**Policy, not consensus (informative).** A node evicts from its mempool, and leaves out of its
+block templates, a leaf deposit that would take `B` above the cap at the next height.
 
-Window `w(h) = floor((h − h_act) / OUTFLOW_WINDOW)`, `h_act` the activation height. Per window
-the node keeps the gross outflow `G` and the immediate outflow `I`, both starting at 0, and the
-window's two limits, fixed at its first height `h_w = h_act + w × OUTFLOW_WINDOW` (SPEC-83):
+(Versions 0.3 to 0.5.5 defined `cap(h)` as a ratchet, `RATCHET_C0 × 2^q` with linear steps between
+doublings up to `RATCHET_CMAX`, stopped by frozen mode, and derived the outflow limits from it. The
+ratchet is withdrawn with them; `yugen-ref` `safety::CapSchedule`, `safety.json` kind `pool-cap`.)
 
-```
-K  = floor( cap(h_w) × OUTFLOW_CAP_PERMILLE / 1000 )
-Ks = floor( K × OUTFLOW_IMMEDIATE_PERMILLE / 1000 )
-```
+#### 13.3.7 Miner-signalled pause (withdrawn from this release, SPEC-231)
 
-in integers of at least 128 bits. Both grow with the value cap, so the cap on outflow keeps its
-proportion to the value the pool may hold (model S-5); at activation they equal the fixed
-amounts of version 0.2.2 (`RATCHET_C0 / 8` and `RATCHET_C0 / 32`). They are read at `h_w` so
-that one window has one `K`: a withdrawal's class never depends on where in the window the
-ratchet stands. A withdrawal in a bundle is classified at its place in the evaluation order of
-§15.6, exactly as a leaf transfer at that place would be.
+**Withdrawn from this release since 0.6.0.** No coinbase tag starts a pause, no canary does, and
+the pool is never paused: a halt tag in a coinbase has no meaning to these rules. SPEC-47 and
+SPEC-157 are withdrawn from this release. A pause stops every holder from moving funds while it
+runs, which the ruling of 2026-11-30 rejects; this release has no brake of any kind (§13.3.10). The
+text of this section is that of version 0.5.5.
 
-- **Gross cap.** Every proof-based withdrawal (`vb_out`), every served queue entry and every
-  released exit claim counts to `G` at its full amount, an entry when it is served, not when
-  it is queued, and since 0.4.2 a block's fee excess counts to `G` (SPEC-167, "Fee outflow"
-  below; since 0.4.3 not to the maturity trigger, SPEC-170); deposits never reduce `G` (a net cap let a thief spend honest deposits as
-  allowance).
-- **Withdrawals.** A proof-based withdrawal (leaf or bundled) and, in normal mode, a released
-  exit claim (X8; SPEC-100, model O-1) are withdrawals. A withdrawal of amount `a > K` is
-  **invalid** (SPEC-99, model B-4): it could never be served, and a queue served in order
-  would wait behind it for good, locking every later entry; in a bundle this is a failure of
-  the bundle, not a skip (§15.6). For a released exit claim X1 already refuses the reveal, so
-  a release is never above `K`. Wallet rule: a wallet splits a withdrawal above `K` into
-  transfers of at most `K` each, in different windows if need be.
-- A withdrawal of amount `a ≤ K`: if `G + a > K` it is **queued**; else, if `a ≤ τ` and
-  `I + a ≤ Ks`, it is **immediate** (`G += a`, `I += a`); else it **matures** (`G += a`): its
-  transparent outputs are spendable only after `M` unpaused blocks. Splitting a large
-  withdrawal into small ones therefore buys nothing beyond `Ks` per window. In every case `B`
-  is debited at that point (§13.3.2), once.
-- **Maturity (SPEC-170, SPEC-171; model findings M-1, M-2).** `M = EXIT_MATURITY`, or `2 ×
-  EXIT_MATURITY` (never more, R-34) when the **trigger outflow** of the output's block exceeds
-  `MATURITY_DOUBLE_PERMILLE` permille of `B` at the start of that block (in integers, `trigger ×
-  1000 > B × MATURITY_DOUBLE_PERMILLE`). The trigger outflow of the block at height `h` is
-  everything counted to `G` in the `OUTFLOW_WINDOW` blocks before it, heights `h −
-  OUTFLOW_WINDOW` to `h − 1` (heights before activation count nothing), **less the fee excess
-  counted to `G` in those blocks**. The output's own block is not included, so every output of a
-  block, the coinbase's fee income included, reads one value whatever its place in the block. The
-  `OUTFLOW_WINDOW` blocks slide with `h`; they are not the window `w(h)` of `G`. An output is
-  created in the block that applies its withdrawal; **a queued withdrawal's output is created when
-  its entry is served**, so its `M` is read at the serving block and runs from it. Maturity counts
-  unpaused blocks only (§13.3.7). *Why the blocks before (M-2):* 0.4.2 read the trailing outflow
-  "at the output's creation" without saying whether the output's own block counts (and up to
-  which transaction; since 0.4.2 the excess is the block's last step, after every output of the
-  block) or whether a queued output is created when queued or when served; two nodes reading these
-  differently assign different spend heights and fork. *Why less the excess (M-1):* a window's
-  excess at full load is up to `K / 2`, 62.5 permille of the cap, above the 50 permille trigger
-  against any `B ≤ cap`, so with the excess counted (0.4.2) sustained fee load alone doubled the
-  maturity of every honest withdrawal and coinbase: at `RATCHET_C0` from 1,512 bundled transfers a
-  block at `BASE_FEE` (34.8 % of §16.2's 4,345) with a full pool, 1,047 (24.1 %) with half of it,
-  814 (18.7 %) with a quarter (the models' figures, recomputed here from §13.3.5 and §16.2: a
-  block's excess is `x − kf` while below `af`, `x` = 98,000 zatoshi of fee income a transfer, and the
-  trigger needs `OUTFLOW_WINDOW × (x − kf) > B / 20`).
-  The lead architect's ruling on the fee rule ("Triple pay, same safety", SPEC-167) did not intend
-  that cost. The forger's bound below does not use the doubling and holds under both readings (the
-  models' `FeeForger`, both checkers, 426,484 and 451,008 states); the excess, counted to `G`,
-  still takes room from withdrawals in its window, and a forger's own withdrawals still trigger the
-  doubling. Vectors: `safety.json` kind `maturity-trigger` (the output's own block, the block
-  before, the far end of the trailing blocks, a queued entry served in a later window, a window of
-  full blocks, and the models' trace; each with the 0.4.2 reading and the own-block reading beside
-  it). Provenance: the findings and the wording of the window are the models' (Original, the Ycash
-  developers, 2026; `yugen-models` `models/feeexcess.py` `FeeQueue`, `tla/FeeQueue.tla`, the fix
-  checked clean at 23,944 states in both checkers; `docs/findings.md`, re-check at 0.4.2); "`B` at
-  the start of that block" is the models' text and is adopted as written.
-- **Fees.** The part of a coinbase that is fee income from Yugen transfers matures like a
-  withdrawal (`M` unpaused blocks, not the coinbase maturity) and is voided like one.
-- **Fee outflow (SPEC-148, SPEC-156, SPEC-167; model findings O-4, O-5; the models' option (v)).**
-  The window's fee budget is `Kf = floor(K × OUTFLOW_FEE_PERMILLE / 1000)`, read with `K` at the
-  window's first height, and per block the pool pays out `kf = floor(Kf / OUTFLOW_WINDOW)` of fee
-  income outside `G`, and since 0.4.2 up to `af = floor(floor(K × OUTFLOW_FEE_EXCESS_PERMILLE /
-  1000) / OUTFLOW_WINDOW)` more inside `G`. Of a block's fee income `x` (after the reserve share,
-  §13.3.3), with `G` the window's gross outflow after the block's transactions,
+#### 13.3.8 Frozen mode (withdrawn from this release, SPEC-231)
 
-  ```
-  p0 = min(x, kf)                       the base: not counted to G
-  e  = min(x − p0, af, K − G)           the excess: counted to G (G += e)
-  p  = p0 + e                           paid; x − p to the canary reserve
-  ```
+**Withdrawn from this release since 0.6.0.** The pool is never frozen: no canary and no release
+puts it in frozen mode, and no output is ever voided. SPEC-48, SPEC-59 and SPEC-97 are withdrawn
+from this release. With no maturity there is no unmatured output for a freeze to void, so a freeze
+would recover nothing a forger took and would only stop honest holders. The text of this section is
+that of version 0.5.5.
 
-  is paid: each host output `P_s` becomes `floor(P_s × p / x)` and the miner's part is `p` less
-  their sum. The fee outflow is the block's last step on `G` (after its transactions, before the
-  next block's queue service), so a block's own withdrawals come first and the excess takes only
-  room they left; the next block's queue service then sees the excess in `G`. No window total
-  beyond `G` is kept: the rule reads the block, `K` and `G`, and `G` is in the undo record already
-  (§13.3.2), so disconnecting a block restores the excess with `G`. A window pays out at most
-  `OUTFLOW_WINDOW × kf ≤ Kf` of base (less by at most `OUTFLOW_WINDOW − 1` zatoshi) and its
-  excesses together with its withdrawals stay within `K`. *Fee income and `G`:* 0.4 to 0.4.1 kept
-  all fee income out of `G`, because a miner could otherwise fill `G` with fee income paid to
-  itself at the cost of the reserve share and queue every honest withdrawal (O-4's concern). Since
-  0.4.2 only the excess is in `G`, and a miner can fill `G` with it by at most `af` a block it mines
-  (`φ × K / 1000` a window if it mined every block), at the cost of the reserve share and of
-  everything it pays above `kf + af`; what it delays is honest withdrawals, which queue (served in
-  order as later windows reset `G`) and never lose value, and the base `kf` of every other miner
-  is untouched. That trade is the lead architect's ruling
-  (SPEC-167). *Why a budget (O-4):* every applied
-  transfer's fee is debited from `B` (§13.3.2) and paid to the coinbase, and 0.3.4 bounded it by
-  nothing below the block weight; a forger collects it as the miner, or as the host of its own
-  bundles, from forged transfers that withdraw nothing (`vb_out = 0`, so nothing counts to `G`) and
-  pay their fee from honest backing, and at the provisional values fee income could exceed `K` in
-  one window as soon as a block carries about 285 bundled transfers at `8 × BASE_FEE`. Value sent
-  to the reserve was debited from `B`, so it raises the measured over-claim `O` one for one and the
-  sources `A` by as much: with `λ ≥ 2` it never pays a forger. *Why per block (O-5):* version 0.4
-  kept one budget a window, `p = min(x, Kf − F_w)` with `F_w` the window's fee outflow so far, so
-  the miner of a window's first block could add transfers of its own whose fee income reached `Kf`,
-  be paid all of it back as the miner (its cost being the reserve share and the use of its notes
-  for `M` blocks), and leave every later miner of the window nothing for including a Yugen
-  transfer while other transactions still paid for the same block weight: at 0.4's values `Kf` =
-  2,625 YEC for about 54 YEC of reserve share, and honest load at full blocks did the same from the
-  617th block of a window. With the budget per block, what a block's miner is paid does not depend
-  on any other block. Trace (the models' units: `Kf` 4, windows of 4 blocks, honest fee income 1 a
-  block, block 0's miner adds 3 of its own): under 0.4 block 0 is paid 4 and blocks 1 to 3 nothing;
-  under 0.4.1 every block is paid 1 and block 0's 3 go to the reserve (`safety.json` kind
-  `fee-budget-trace`, with the same at the provisional values: under 0.4 1,151 blocks short, under
-  0.4.1 none). Provenance of O-4 and O-5: Original (the Ycash developers, 2026; `yugen-models`
-  `models/fees.py`, `Fees04` with the budget per block, 302,820 states, and `FeeIncentive`, both
-  checkers clean), unreviewed. *Honest fee income under the budget (provisional values,
-  informative):* at `RATCHET_C0`, `K` = 2,625 YEC, `Kf` = 656.25 YEC a window and `kf` =
-  56,966,145 zatoshi (about 0.57 YEC) a block. A leaf transfer pays at most `8 × BASE_FEE +
-  LEAF_PROOF_FEE = 955,600` zatoshi (0.5.2) and a block holds at most two (W4, §16.2), 1,872,976 zatoshi
-  of fee income, so the leaf route never reaches the budget and `LEAF_PROOF_FEE` is unaffected. A
-  bundled transfer at `BASE_FEE` brings 98,000 zatoshi of fee income, so a block's budget binds
-  above **581 bundled transfers at `BASE_FEE`** (72 at `8 × BASE_FEE`), in that block, whatever the
-  window's other blocks hold (`safety.json` kind `fee-outflow-window`, 581 and 582 a block, and kind
-  `fee-budget`), and since 0.4.2 the excess pays such a block in full up to **1,743** (217 at `8 ×
-  BASE_FEE`) while `G` has room. Miner pay at a fill of §16.2's capacity (4,345 bundled transfers
-  at `BASE_FEE`, 4.2581 YEC of fee income a block at 100 %; `safety.json` kind `fee-fill`, `G` with
-  room):
+#### 13.3.9 Frozen-mode settlement without rollback (withdrawn from this release, SPEC-231)
 
-  | Fill | Fee income a block | Paid, 0.4.2 (`φ` 500) | Paid, 0.4.1 | 0.4.2 share |
-  |---|---:|---:|---:|---:|
-  | 10 % | 0.42581 YEC | 0.42581 YEC | 0.42581 YEC | 100 % |
-  | 50 % | 2.12905 YEC | 1.70898436 YEC | 0.56966145 YEC | 80.2 % |
-  | 100 % | 4.25810 YEC | 1.70898436 YEC | 0.56966145 YEC | 40.1 % |
+**Withdrawn from this release since 0.6.0**, with frozen mode (§13.3.8): there are no frozen-mode
+claims, buckets or rounds, and no settlement bounty. SPEC-49 and SPEC-129 are withdrawn from this
+release. The text of this section is that of version 0.5.5.
 
-  so a full block pays its miner and hosts three times what 0.4.1 paid (`kf + af = 3 kf` at `φ =
-  2 × OUTFLOW_FEE_PERMILLE`); the rest goes to the reserve. In a window of honest full blocks with
-  no withdrawals the excess is 1,152 × 113,932,291 = 131,249,999,232 zatoshi (1,312.5 YEC, half of
-  `K`) counted to `G`; withdrawals beyond the other half of `K` in that window queue. (0.4's window
-  counter would have paid full blocks in full in the window's first 154 blocks, part of the 155th
-  and nothing after, at permille 250.) The binding load doubles with each doubling of the cap (1,162 at `2 ×
-  RATCHET_C0`, 37,202 at `RATCHET_CMAX`). Capacity is unchanged: a transfer whose fee income goes
-  to the reserve is valid and applied; only who receives its fee changes. Step 1.7 calibrates
-  `OUTFLOW_FEE_PERMILLE` under the fee constraint of §13.3.1.
-- **Queue.** A queued withdrawal is valid; its outputs are locked. At the start of each block
-  (not paused, not frozen), after the window's totals are reset if the block starts a new
-  window, entries are served in queue order while the head fits `G + a ≤ K`; a served entry
-  counts to `G` and its outputs then mature (`M` unpaused blocks from the serving block, `M` read
-  at the serving block, "Maturity" above). Serving
-  does not change `B`: the entry was debited when it was applied (SPEC-96, model B-1). Since
-  every entry has `a ≤ K`, the head is served at the latest at the start of the next window.
-  Pool-funded vault payouts are exempt up to their collateral (R-16).
-- **Honest exit delay under the fee rule (informative; SPEC-170).** An honest withdrawal applied
-  with `n` queue entries before it has spendable outputs within `OUTFLOW_WINDOW × (n + 1) + 2 ×
-  EXIT_MATURITY` unpaused blocks of its application (3,456 at `n = 0`), plus every paused block
-  between; miners can renew pauses (§13.3.7). This bound is the models' `HonestDelayBounded`
-  (`FeeQueue`, both checkers, under the 0.4.2 and the 0.4.3 trigger; Original, the Ycash
-  developers, 2026), and it holds under both. What the fee rule adds is queueing: since the excess
-  is a block's last step on `G`, it can queue a withdrawal only from a window's second block, and in
-  block `j ≥ 1` of a window only one above `K − G_j`, `G_j` holding at most `j × af` of excess, so
-  with no other outflow in the window only one above `K − j × af`, at `RATCHET_C0` above about
-  **1,312.5 YEC** (a window's excess is at most `OUTFLOW_WINDOW × af` = 1,312.49999232 YEC, half of
-  `K`); such a withdrawal waits at most `OUTFLOW_WINDOW − 1` = 1,151 blocks for the next window's
-  first unpaused block, and each entry ahead adds at most one window (1,152). At the serving block
-  its `M` is read from the blocks before it, less the excess (SPEC-170):
+#### 13.3.10 What these rules guarantee, and what they do not (SPEC-229)
 
-  | Withdrawal | 0.4.1 | 0.4.2 | 0.4.3 |
-  |---|---:|---:|---:|
-  | queued by the excess, the trailing outflow less the excess at or below the trigger | not queued: 1,152 | 1,151 + 2,304 = **3,455** | 1,151 + 1,152 = **2,303** |
-  | not queued, under sustained fee load alone | 1,152 | 2,304 | 1,152 |
-  | queued by the excess, the trailing withdrawals themselves above the trigger | not queued: 2,304 | 3,455 | 3,455 |
+This statement replaces 0.5.5's "What these rules give" and every earlier claim about the rate at
+which a forger can drain the pool (SPEC-161 is withdrawn). A release that activates Yugen on a
+network repeats it in full in its release notes (§13.3.1).
 
-  (unpaused blocks from the withdrawal's block to its spendable outputs). The last row's doubling
-  is the withdrawal load's, as before 0.4.2, not the fee rule's. The 0.4.1 and 0.4.2 columns and
-  the bound are the models' (`docs/findings.md`, re-check at 0.4.2, item 1); the 0.4.3 column is
-  derived here from the rules of this section and is not model-checked (listed for the models team).
-- **Bound (SPEC-101, SPEC-128, SPEC-148; models O-2, O-3, O-4).** Between a break of both proof
-  systems at height `a` and a freeze by a transaction of the block at height `E`, a forger
-  extracts at most
+**What Yugen's consensus rules guarantee.**
 
-  ```
-  Σ_{w ∈ W(a, E+1)} Ks(w)  +  Σ_{w ∈ W(a, E_m)} (K(w) − Ks(w))  +  Σ_{w ∈ W(a, E_m)} Kf(w)
-                           +  BOUNTY_AT_CLAIM · [the funded note fired]
-  ```
+1. *The pool cannot pay out more than was paid in.* `B` starts at 0, grows only by deposits and
+   falls by withdrawals and fees; a block in which `B` would go below 0 is invalid (the turnstile,
+   §13.3.2).
+2. *The rest of the supply is safe whatever happens inside the pool.* Every block satisfies total
+   supply = transparent + Sprout + Sapling + Orchard + `B` (the supply identity, §13.3.2). A break
+   of Yugen's proofs or hashes cannot create YEC outside the pool and cannot take YEC from another
+   pool.
+3. *The exposure is bounded.* `B` is at most the cap in force (1,000,000 YEC at activation,
+   §13.3.6), and never more than what holders chose to deposit.
 
-  where `W(x, y)` is the set of windows that `[x, y)` touches (empty if `y ≤ x`), `K(w)`,
-  `Ks(w)` and `Kf(w)` are each window's own limits (read at its first height), `E_m = min(E + 1,
-  E'' + 1)` with `E''` the last creation height whose maturity ends at or before `E` (no such
-  height: `E_m = a`). The fee term counts fee income: it matures and is voided like a withdrawal,
-  and the pool pays at most `Kf` of it a window (since 0.4.1 at most `kf` a block, and
-  `OUTFLOW_WINDOW × kf ≤ Kf`; version 0.3.4 wrote `φ · max(0, E_m − a)` with
-  `φ` "the fee income per block", which no rule bounded; with `φ` defined as the most fee income
-  one block can pay out, `N_b × (8 × BASE_FEE + LEAF_PROOF_FEE)` with `N_b` the most transfers a
-  block can apply, that form is a valid bound, but it is not small, which is finding O-4). So
-  per window touched a forger extracts at most `K + Kf`. The block `E` counts because frozen mode takes
-  effect at the freezing transaction: the transactions before it in block `E` stand, an output
-  whose maturity ends at `E` is spent in block `E`, and the funded note's exempt withdrawal
-  (SPEC-107) is paid in the freezing transaction itself. (Versions 0.3.1 to 0.3.3 summed over
-  `[a, E)` with `E_m = min(E, E')`, `E'` the last creation height whose maturity ends before `E`, and omitted the
-  exempt withdrawal; when the freezing block is the first of a window the form missed a whole
-  `Ks`, and in the freezing block of the break it gave 0 against `Ks + BOUNTY_AT_CLAIM`
-  extracted; model finding O-3, `safety.json` kind `extraction-trace`, both traces attaining the
-  0.3.4 bound exactly.) Since `K` and `Ks` are read per window, the bound is a sum per window;
-  the 0.3 form with one `K` and `Ks` (those of the break window) is smaller under a rising cap
-  and does not hold (`safety.json`, kind `extraction-bound`, field `single_window_k_bound`;
-  field `bound_0_3_3` gives the 0.3.3 form, `bound_0_3_4` the 0.3.4 form with `φ`). The models
-  check it with fee income (`yugen-models` `fees`: under 0.3.4's rule the stated bound holds but
-  a forger takes 3 units in one window against `K = 2` (4 in the replay of `fee-outflow-trace`,
-  which adds a fee-only transfer); under the fee budget, checked at `Kf =
-  K/2`, extraction stays within `Σ Ks + Σ (K − Ks) + Σ Kf` and within `K + Kf` a window, 20,456
-  states in both checkers; at `Kf = K` the window's `K + Kf` is attained, and with the budget per
-  block of 0.4.1 the bound holds unchanged, 302,820 states in both checkers; `safety.json` kind `fee-outflow-trace` replays the trace under both
-  rules). Released exit claims
-  are inside it because they are withdrawals (O-1). Window starts cannot be gamed: `K` depends
-  on the height alone (and stops at a freeze), not on `B`, so deposits placed around a window
-  start change neither `K` nor `Ks` (deposits can keep `M` from doubling, which only shortens
-  maturity back to `M`, the value the bound uses). Model-checked in `outflow/fixed`.
+**What they do not guarantee.**
 
-#### 13.3.6 Value-cap ratchet (SPEC-46; S-7)
+4. If the proof systems are broken, or a collision of the binding set is found (§18), a forger can
+   withdraw value that belongs to honest holders, up to the whole of `B`, **at once**: in one block,
+   with no delay, no alarm and no way to recall it. Honest notes are then worth less than their
+   face value, or nothing. No rule detects the forger.
+5. There is no pause, no freeze and no settlement. The only response to a break is a new release.
 
-With `h' = min(h, h_f)` where `h_f` is the height frozen mode was entered (no `h_f`: `h' = h`),
-`q = (h' − h_act) div RATCHET_P`, `r = (h' − h_act) mod RATCHET_P`, `X = RATCHET_C0 × 2^q`:
+A holder's funds in Yugen are at risk up to their full amount if the cryptography fails. The cap
+limits the total at risk; it does not protect any one holder.
 
-```
-cap(h) = RATCHET_C0                                      if h' ≤ h_act
-       = RATCHET_CMAX                                     if X ≥ RATCHET_CMAX
-       = min(RATCHET_CMAX, X + floor(X × r / RATCHET_P))   otherwise
-```
+**What changed, and what was given up.** Versions 0.3 to 0.5.5 limited the *rate* at which value
+could leave the pool (the gross cap `K` a window, maturity, the queue, the fee budgets), paid a
+bounty to whoever showed a break, and could pause or freeze the pool and settle its holders pro
+rata. Those rules slowed a forger, and they slowed, locked or froze every honest holder by the same
+means. Version 0.6.0 withdraws them (SPEC-226, SPEC-231): in exchange for free movement there is no
+time in which a break can be noticed and stopped, and items 4 and 5 are the cost.
 
-in integers of at least 128 bits. It equals `RATCHET_C0 × 2^k` at `h_act + k·RATCHET_P`, is
-linear in between, rises by at most `ceil(cap / RATCHET_P) + 1` per block (no step to squat),
-and stops rising for good when frozen mode is entered. A block in which `B` exceeds `cap(h)`
-after a deposit is invalid; withdrawals are never refused by the ratchet. `B` includes the
-funded note's `CANARY_VALUE` (SPEC-127), so honest deposits may reach `cap(h) − CANARY_VALUE`
-while the note is unspent.
+**What is checked.** `yugen-ref` (`bundle.rs`, `block.rs`, `safety.rs`), `vectors/bundle_rules.json`
+(kinds `connect` and `block-sequence`) and `vectors/safety.json` (kinds `pool-cap` and `host-fees`)
+fix the rules in force. The properties that hold of them: conservation of transparent plus pool
+value and a non-negative pool balance across reorganisations; the exact state (`B`, the tree length,
+the nullifier set, the transparent outputs) restored by every disconnect; no nullifier un-spent by a
+disconnect; provers' pay within fees. The step 0.7 and step 0.13 models checked these among the
+properties of 0.5.5's larger rule set; they have not been re-run against 0.6.0's rules, and their
+findings on the withdrawn rules (B-4, O-1 to O-6, I-1 to I-5, K-1, K-2, X-4, M-1, M-2, P-2, R-1,
+R-2) concern rules that no longer exist (`models/README.md`).
 
-#### 13.3.7 Miner-signalled pause (SPEC-47; R-8, S-2, P-1)
+#### 13.3.11 The bundle-only halt (withdrawn from this release, SPEC-231)
 
-A coinbase may carry a halt tag. At height `h`, with `n` tags among the last
-`HALT_SIGNAL_WINDOW` coinbases (this block's included) and `n ≥ HALT_SIGNAL_NEED`: if the pool
-is paused at `h`, the pause is renewed, `end = h + PAUSE_BLOCKS`; otherwise, if
-`h ≥ cool_end`, a pause starts with the same `end`. In both cases `cool_end = end +
-PAUSE_COOLDOWN`. The pool is paused at `h` when `h < end`.
-
-**Canary pause (SPEC-85).** A single-system canary claim accepted in a block at height `h`
-(§13.2.1), unless it freezes the pool (the other system's break stands, SPEC-102), sets `end = max(end, h + PAUSE_BLOCKS + 1)`,
-whatever the cool-down, and **leaves `cool_end` unchanged** (SPEC-157, model finding P-2); the
-rest of block `h` is validated as paused. It is an ordinary pause from then on: miners may renew
-it (a renewal sets `cool_end = end + PAUSE_COOLDOWN` as above), it voids nothing, and it ends
-unless renewed. The cool-down therefore follows only pauses the miners started or renewed, as
-before canaries existed. *Why (P-2):* version 0.4 set `cool_end = end + PAUSE_COOLDOWN` at a
-canary pause, so the holder of a precomputed single-system claim (§13.2.1) chose, by firing it, a
-stretch of `PAUSE_COOLDOWN` = 1,152 blocks, starting 1,153 blocks after it fired, in which the
-miners' signal could not start a pause whatever they then saw (a drain by a forger who claims no
-canary, §13.3.10, is what the signal is for); miners could avoid it only by renewing the canary
-pause before it ended, without knowing whether they would need to. Trace (`PAUSE_BLOCKS` 2,
-`PAUSE_COOLDOWN` 2): block 0 the held system A claim, pause to 3, `cool_end` 5; block 3 the
-miners signal: refused under 0.4 (`3 < 5`), a pause under 0.4.1 (`safety.json` kind
-`pause-canary-trace`, with the same at the provisional values). Provenance: Original (the Ycash
-developers, 2026; `yugen-models` `models/pauseswitch.py`, `tla/PauseSwitch.tla`, the fix checked
-clean with and without a genuine second-system claim), unreviewed.
-
-While paused: no deposits, transfers, bundles, proof-based withdrawals or queue service; maturity
-clocks stop (a paused block does not count towards `M`); exit commits and reveals are accepted
-but releases wait. A pause voids nothing, the ratchet keeps running, and a pause ends unless
-renewed.
-
-#### 13.3.8 Frozen mode (SPEC-48; S-1, S-2, Q-1)
-
-Frozen mode is entered by the canary root, the funded canary note, a single-system claim
-while the other system's break stands (§13.3.4, SPEC-102; a single-system claim alone and the
-recursion canaries do not freeze) or by a release, which also names the cut-off height `Z` (a
-canary sets `Z` to the canary's height minus `ANCHOR_WINDOW`). At entry:
-
-- every output that has not matured (withdrawals, released exit claims, fee income, host
-  outputs, served queue entries) is **voided**, irreversibly: it is never spendable, even if a
-  later release ends frozen mode (S-2), and it becomes a frozen-mode claim of its amount in its
-  creation bucket; its amount is **credited to `B`** (SPEC-97, model B-2);
-- the queue is voided; each entry becomes a claim of its amount (Q-1), credited to `B` in the
-  same way;
-- held exit claims stay held; released ones are final. A claim released in frozen mode
-  (X8) is not paid by the exit rules: it becomes a frozen-mode claim (§13.3.9, SPEC-59).
-
-In frozen mode deposits, transfers, proof-based withdrawals and canary-root claims are invalid;
-only hash-only exits (§13.1) remain, and they are settled by §13.3.9 instead of being paid.
-
-#### 13.3.9 Frozen-mode settlement without rollback (SPEC-49; E-6, R-4, R-13)
-
-- **Claims.** Every note in the tree whose nullifier is not in the nullifier set may claim by a
-  hash-only exit reveal (any grid anchor height below the reveal's block, X4); every voided
-  output and queue entry is a claim, and so is every exit claim that X8 releases in frozen
-  mode. A claim's face value is the note's value or the voided amount. No nullifier is ever
-  removed (no rollback): a note spent after `Z` is not a claim, its outputs are.
-- **Buckets.** A claim's creation height is, for an exit, the height of the block that
-  appended the note's tree position `pos` (the node keeps the first position of each block);
-  for a voided output or queue entry, the height that created it. Its bucket is the creation
-  height if below `Z`, else `Z` (the junior bucket). The anchor of a reveal does not affect
-  the bucket (SPEC-59).
-- **Rounds.** Round 1 holds the claims that are released (exits) or voided within
-  `FROZEN_CLAIM_WINDOW` blocks of the freeze; round 2 the claims released in the following
-  `FROZEN_LATE_WINDOW` blocks. An exit claim still held when the late window ends is not paid.
-- **Payment.** With `B_f` the pool balance at the freeze, after the voiding credit (§13.3.2): for round 1 and then round 2, buckets
-  in increasing order; a bucket whose total `V` is at most the remaining balance `R` is paid in
-  full (`R −= V`); otherwise each claim of it is paid `floor(value × R / V)` and nothing more is
-  paid to anyone (`R = 0`; the remainder stays in the pool). Round 1 is paid at the end of the
-  claim window, round 2 at the end of the late window. No claim is paid above its face value.
-- **Bounty (SPEC-105, SPEC-129, SPEC-131).** Last, at the end of the late window: with `Bc`
-  the sum of the unpaid bounty claims (§13.3.4), `O = max(0, V + CANARY_VALUE × u − B_f)` the
-  measured over-claim (`V` the total face value of every claim of both rounds, `u = 1` while
-  the funded canary note is unspent, else 0; §13.3.4), and `A` the bounty sources (the
-  canary-root bounty output's unspent value, then the free part of the canary reserve, then
-  `R`), the amount
-
-  ```
-  max( 0,  min(Bc, A) − BOUNTY_NET_LAMBDA × O )
-  ```
-
-  is paid to the bounty claims in firing order, each in full until the amount runs out, taken
-  from the sources in that order: capped by the sources first, then netted. Version 0.3
-  netted `O` once (`λ = 1`) and paid from `R` only; then a finder who stole `T` before firing
-  kept `T + now` plus the deferred part less `T`, and the guaranteed part was only the bounty
-  output (finding I-1). Versions 0.3.1 to 0.3.3 paid `min(max(0, Bc − λ × O), A)`, netting
-  first, so once the sources held less than `Bc` a theft of up to `(Bc − A) / λ` cost the
-  finder nothing (finding I-2, §13.3.4).
-
-#### 13.3.10 What these rules give
-
-The models check, at their bounds: conservation of transparent plus pool value and a
-non-negative pool balance across reorganisations, with queue service, voiding and released exit
-claims (B-1, B-2, O-1); the exact state, `G`, `I` and the window included, restored by every
-disconnect (B-3); every queue entry servable (B-4); no nullifier un-spent by a disconnect; host
-payouts within fees; no pool activity after a canary in the same block; a signal never voids;
-honest value never locked forever by a pause; no forged transfer once canaries show both leaf
-systems broken (K-1); extraction within the per-window S-5 bound, the freezing block and the
-exempt withdrawal included (O-2, O-3); firing the funded note alone costs the honest holders
-nothing (K-2); every honest exit paid
-before the late window ends, whoever commits under a public tag (X-4); a leaf transfer and a
-recursion claim always includable (W-1, W-2); firing at once better than stealing first within
-the bounty's reach, with the bounty capped by its sources before it is netted (I-1, I-2), and
-over every horizon of `N` windows inside the region R1 to R3 (I-3); no claimant paid above face value; every honest claim paid in full
-when the pool is solvent; every miner paid its block's fee budget, whatever another block holds
-(O-5's fix, 0.4.1), and since 0.4.2 up to `af` more while the gross cap has room (SPEC-167); a
-canary claim held from before a network upgrade never accepted after it (R-1's fix, 0.4.2); every
-honest withdrawal spendable within `OUTFLOW_WINDOW × (n + 1) + 2 × EXIT_MATURITY` unpaused blocks
-with `n` entries ahead, and the fee excess no longer doubling maturity (M-1's fix, 0.4.3); a miners' signal never refused by a cool-down that only a canary pause set
-(P-2's fix, 0.4.1). What they do not give (stated in 0.4, §18.1, and corrected in 0.4.1, SPEC-161,
-model finding O-6): the outflow cap, the fee budget and the ratchet limit the **rate** at which
-value can leave the pool (`K + Kf` a window: withdrawals and, since 0.4.2, the fee excess within
-`K`, the base fee income within `Kf`, §13.3.5; `1.25 K` at the provisional values, unchanged by
-SPEC-167), not the total; a forger who has broken both proof
-systems, or found a collision of the binding set, and claims no canary can drain the whole pool
-at that rate until people notice and miners pause it or a release freezes it. (Version 0.4 wrote
-"`K` a window"; since SPEC-148 fee income is outside `G` and bounded by `Kf`, and the models attain
-`K + Kf`: `yugen-models` `fees`, attainment configuration, 8 units over two windows at `K = Kf = 2`.) Nothing here detects such a forger. `yugen-ref` (`block.rs`, `safety.rs`) and `vectors/bundle_rules.json`
-(kind `block-sequence`) and `vectors/safety.json` fix each of these rules.
-
-#### 13.3.11 The bundle-only halt (SPEC-87)
-
-The halt is a consensus state, off at activation. It is turned on by an accepted recursion
-canary claim (§13.2.2), from that transaction, or by a release that names a height; only a
-release turns it off. While it is on, a transaction that carries a bundle is invalid; leaf
-transfers, canary claims, queue service, exit commits and reveals are unaffected, and so are
-the weight rules of §16.2 (the reserve stays, so a release that ends the halt changes no
-limit). Bundles mined earlier in the block that turns it on stand. The state is part of the
-undo data (§13.3.2). The halt voids nothing and moves no value; the pool keeps running at the
-capacity of leaf transfers.
+**Withdrawn from this release since 0.6.0**, with the recursion canary that set it (§13.2.2): the
+halt state does not exist, and a bundle is never refused for it (rule B0, §15.6). SPEC-87 is
+withdrawn from this release. The text of this section is that of version 0.5.5.
 
 #### 13.3.12 The coinbase record run (SPEC-204)
 
@@ -3163,11 +2795,22 @@ Since 0.5.0, in a block after activation:
   `scriptSig` for this rule; the run is found by position and computed values alone. The `scriptSig`
   keeps its existing rules (the height push, 2 to 100 bytes) and its existing users, among them
   Yellowback's quote tag (36 bytes, v1; 50 bytes, v2), which this rule never reads.
-- **Value.** The coinbase total is bounded as before (subsidy, fees and the includer's Yugen fee
-  income); the run is paid out of `p` (§13.3.3), and the miner's part of `p` is what is left.
+- **Value.** The coinbase total is bounded as before: the subsidy and the block's fees, among
+  them the applied Yugen fees `F` and never a skipped transfer's fee (§13.3.2, §13.3.3). The run is
+  paid out of `F`, and the miner's part of `F` is what is left (since 0.6.0, SPEC-230; to 0.5.5 the
+  run was paid out of a budgeted part `p`).
+- **Rule CB-2 (since 0.6.0, SPEC-221).** A coinbase is never a Yugen transaction: a coinbase that
+  carries a Yugen field (in the Yugen version group, whether its first byte makes it a leaf transfer
+  or a bundle, §15.1) makes the block invalid. A node's input checks skip a coinbase, so a Yugen
+  coinbase would meet neither §7.9 rule 1c nor B1 and B6: a deposit would enter the pool without the
+  coinbase maturity, and a withdrawal would move pool value into a coinbase. The record run and the
+  head are transparent outputs of an ordinary coinbase, which has no Yugen field, so the rule never
+  reads them. Node lines name it `bad-yugen-coinbase` and treat it as a verdict (the field is in the
+  txid).
 - **Errors.** A run above the cap: `RecordsTooMany`, checked first; fewer than `r` transparent outputs: `RecordsMissing`; output `i` of the run with another
   script or value (a zero-value output in the tail, an output after the run, a run out of order, a
-  script paid twice): `RecordOutput(i)`. Node lines name them `bad-cb-records`.
+  script paid twice): `RecordOutput(i)`. Node lines name them `bad-yugen-record-run-count`,
+  `bad-yugen-coinbase-records-missing` and `bad-yugen-coinbase-record-output`.
 
 **Informative: the pool fee is not consensus (SPEC-204).** The pool fee is a template field and its own
 coinbase line in the free head, outside consensus. A consensus marker cannot prove a fee: in pooled
@@ -3207,6 +2850,21 @@ byte as at 0.4. **0.4.2 changes the same two files, both to `"0.4.2"`**: `safety
 vectors: the fee-outflow kinds restated in place for SPEC-167, 26 appended) and `anchor.json` (24 →
 30: the five `wallet-dropped` vectors gain `resubmit` and the `on-chain` vector its committed hash,
 six appended). The other 22 files are byte for byte as at 0.4.1 (and so as at 0.4).
+**0.6.0 changes four files, all to `"0.6.0"`**: `safety.json` (236 → 58 vectors: every kind of the
+withdrawn rules is removed, 224 vectors of 30 kinds, namely `ratchet`, `outflow-caps`, `outflow`,
+`maturity`, `maturity-trigger`, `pause`, `pause-canary-trace`, `bounty`, `bounty-shares`,
+`bounty-incentive`, `bounty-netting-trace`, `funded-note-withdrawal`, `funded-note-firing`,
+`canary-reserve`, `canary-reserve-rearm`, `canary-release-trace`, `canary-value-masking`,
+`system-canaries`, `extraction-bound`, `extraction-trace`, `settlement`, `over-claim`,
+`incentive-region`, `fee-outflow`, `fee-outflow-window`, `fee-outflow-trace`, `fee-budget`,
+`fee-budget-trace`, `fee-fill`, `fee-excess-trace`; `host-fees` HF-8 is restated unscaled; the new
+kind `pool-cap` has 46 vectors); `bundle_rules.json` (63 → 73: the `connect` environment is `h` and
+`cap` only, a pool holds no window totals, queue or pause, frozen or halt state, a verdict is
+`Applied` with no class, a result carries `skipped_fees`; the cases of the withdrawn rules are
+removed or restated; the five `block-sequence` vectors are new; the new kind `leaf-connect` has 12
+vectors); `coinbase.json` and `weight.json` (the run unscaled, no `kf_block` field; `weight.json`
+17 → 16, the zero-scaled case gone). The other 22 files are byte for byte as at 0.5.5, the canary
+and exit files among them.
 Byte strings are lowercase hex; 64-bit and larger integers are decimal strings. The files are
 generated by `cargo run --release --bin yugen-vectors -- ../vectors` in `yugen-ref` and are
 compared byte for byte by its test suite.
@@ -3229,15 +2887,15 @@ compared byte for byte by its test suite.
 | `falcon.json` | 11.4 | accepted and rejected `(pk, m, signature)` with the hash-to-point output |
 | `falcon_coverage.json` | 11.4 | valid signatures chosen for boundary values of `h`, `c`, the draws, `s1`, `s2` and `k`, with `c`, `s1`, `k`, the norm and the targets each hits; a summary of the coverage reached |
 | `address.json` | 12 | full address, short address, text, locator, record key, record, bucket |
-| `exit.json` | 13.1 | reveal fields, commitment, tag, the three messages |
-| `exit_rules.json` | 13.1.1 to 13.1.3 | node-rule sequences (commit, refresh, reveal, release) with the outcome of each step, including the negative cases of SPEC-55 to SPEC-58 |
+| `exit.json` | 13.1 | reveal fields, commitment, tag, the three messages (the exit is deferred since 0.6.0; the formats stand) |
+| `exit_rules.json` | 13.1.1 to 13.1.3 | node-rule sequences (commit, refresh, reveal, release) with the outcome of each step, including the negative cases of SPEC-55 to SPEC-58; **these are the rules as written at 0.5.5 and are not in force**: the exit is deferred since 0.6.0 (SPEC-232), and the release that enables it restates the cases that read `K`, the classification and frozen mode |
 | `registry.json` | 13.1.4 | exit tags, registry roots, non-membership witnesses |
-| `canary.json` | 13.2 | the canary constants |
-| `safety.json` | 13.3 | ratchet values, `K` and `Ks` per window, outflow classification, maturity, a pause history, canary pauses, since 0.5.0 the provers' pay (kind `host-fees`; since 0.5.1 per proof, HF-1 to HF-10; 0.4.9's host-fee entries and ranges are gone), and before it host-fee entries and ranges, bounty entitlements and shares, frozen-mode settlements; since 0.3.4 the extraction bound over `W(a, E+1)` (field `bound_0_3_3` the old form), and, appended after the 0.3.3 vectors, the traces of the models' findings under the 0.3.3 rule and the fixed rule (`funded-note-firing` for K-2, `extraction-trace` for O-3, `bounty-netting-trace` and a `settlement` for I-2), `over-claim` and `canary-value-masking` (SPEC-131), and `incentive-region` (I-3); since 0.4's review the extraction bound with the fee term (`bound`; `bound_0_3_4` the form with `φ`, `fee_term` the sum of `Kf`), and `fee-outflow`, `fee-outflow-window` and `fee-outflow-trace` (SPEC-148, model O-4); since 0.4.1 `fee-outflow` and `fee-outflow-window` with the budget per block (`kf_block`; the window vectors at 4,345, 581, 582, 72 and 73 transfers a block, with fields `_0_4` giving what 0.4's window counter paid), `fee-budget` (`kf` and the binding load at three caps), a `fee-outflow-trace` under the budget per block (rule `"0.4.1"`; the two earlier traces unchanged, under the rules they name), `fee-budget-trace` (O-5, under 0.4 and 0.4.1, in the models' units and at the provisional values) and `pause-canary-trace` (P-2, likewise); since 0.4.2 `fee-outflow` with the fee excess (`af_block`, `g_before`, `base`, `excess`, `g_after`; the six earlier vectors restated in place at `G` = 0, four appended: the excess at `af`, limited by the gross cap's room, with `G` full, and within `af`), `fee-outflow-window` with `excess_in_window` (fields `_0_4_1` give 0.4.1's rule), `fee-budget` with `af_block` and the load paid in full with the excess, `fee-fill` (miner pay at 10, 50 and 100 % of §16.2's capacity under 0.4.2 and 0.4.1), `fee-excess-trace` (SPEC-167's cost in the models' units: the excess fills `G` and a later withdrawal queues, under 0.4.2 and 0.4.1), `canary-release-trace` (SPEC-163, model R-1: the models' two traces, a held claim with an anchor at the upgrade, the provisional values and an upgrade that clears no record, each under rule `"0.4.2"`, `"release-rule-not-followed"` and `"anchor-height-floor"`; heights counted from activation as 0, the second `BRANCH_ID` a hypothetical example, `0x59474e31`; since 0.4.3 the `"anchor-height-floor"` traces keep the identifier, the floor alone, SPEC-174, model V-4, and held claims pause or freeze under them), a `system-canaries` vector of a cleared system claimed again (the re-arm), and `canary-reserve-rearm` (SPEC-164); since 0.4.3 `maturity-trigger` (SPEC-170, SPEC-171, models M-1 and M-2: per trace the blocks as runs `[from, to, counted, excess, debited]`, `b0`, and per output its height, how it was created, `B` at the start of its block, the trigger outflow and `M`, with the 0.4.2 reading (`_0_4_2`, the excess included) and the own-block reading (`_own_block`) beside them, and for a served entry the reading at its queueing (`_if_created_when_queued`); traces: the output's own block and the block before, a queued entry served in a later window, a window of full blocks, the models' M-1 trace in units). The `bounty-netting-trace` and `incentive-region` vectors leave the funded note out of the remainder `R` (their pool holds no note): their verdicts stand under 0.3.4's rules, their payoff figures are those of a pool without the note (model finding V-1) |
+| `canary.json` | 13.2 | the canary constants (reserved formats since 0.6.0: no canary claim is valid, SPEC-231) |
+| `safety.json` | 13.3 | since 0.6.0 two kinds. `host-fees` (13.3.3; since 0.5.1 per proof): HF-1 to HF-10, with HF-8 the run of a block, unscaled. `pool-cap` (13.3.6, 13.3.2; SPEC-227, SPEC-228), in two cases. Case `schedule`: `schedule` (entries `[height, cap]`), `well_formed`, `error` (`null`, or the reference's label of the first fault: `Empty`, `FirstHeight`, `Height(i)`, `CapFalls(i)`, `CapRange(i)`; the rule is `well_formed`, the label is informative) and, when well formed, `lookups` (`[h, cap(h)]` at heights below, at and above each entry). Case `block`: `schedule`, `h`, `cap` (the cap in force), `balance_before` (`B_0`), `transfers` (each `leaf`, `vb_in`, `vb_out`, `fee`), `steps` (per transfer up to the first that makes the block invalid: `debit` `d`, `result` `applied`, `skipped`, `bad-yugen-value-cap` or `bad-yugen-turnstile`, and `balance` and `running_debit` after the step), `result` (`valid`, `bad-yugen-value-cap` or `bad-yugen-turnstile`), `balance_after`, `running_debit` (`D` at the end; both as before the block when it is invalid), `fees` (the applied fees, claimable) and `skipped_fees` (not block fees). The blocks: a deposit to exactly 1,000,000 YEC and one zatoshi above it; a bundled deposit past the cap skipped and its fee kept apart; withdrawals with the pool at the cap and of the whole pool; one zatoshi above the balance; a withdrawal that makes room for a later deposit; the same deposit one block before a raise and at it, leaf and bundled; a cap of 21,000,000 YEC with a deposit to exactly `MAX_MONEY` and one zatoshi above (the turnstile, not the cap); the running debit at each end of its range and one past it; and two cases with the balance above the cap, which no chain reaches, fixing that the cap reads deposits only. All amounts are within §7.1's range and fees below `2^20`. (To 0.5.5 the file held the ratchet, outflow, maturity, pause, bounty, settlement, extraction, incentive-region and fee-budget kinds, removed with their rules.) |
 | `bundle.json` | 15, 16.1, 13.2.2 | bundles (anchor entries of 129 bytes with the block hash) with their encoding, per-transfer hash, public-input bytes and leaf digest, node digests and proof counts, `bstmt`, proof hashes and deposit digests; statements that MUST differ from a base statement (`statement-differs`); decoding rejections; since 0.4.9 the tree shape 4/4/5 (`tree-shape`: the full tree, a sixth level, a merge of 5 and a sub-bundle of 5; until 0.4.8 `tree-limits`); fees; recursion canary statements; since the review `leaf-binding` (`pi`, `lpi`, `E_A`'s 372-byte input and its output, `E_B`'s 44 words, for one leaf and with byte 32 or 47 of P1, `cm_1`, `cm_2`, P9 altered) and `anchor-below-activation` (a table slot that resolves only below the activation height, refused at B2) (S7); since 0.5.0 records on claimed merges and every payout template (`records-every-template`, `claimed-merge-over-unclaimed-subs`, `same-script-on-sub-and-merge`), `merge-claimed` and `root-claimed` among the differing statements, and the record rejections (`share-not-zero`, `merge-share-not-zero`, `script-of-24-bytes`, template mismatches, `merge-of-one-with-record`); since 0.5.1 a record list on every record node (`tree` gives `records`, `nodes_preorder` the four record `cells` and `attr`), `a-record-per-proof` and `one-internal-slot-claimed`, the differing statements `one-slot-another-script`, `one-slot-unclaimed`, `a-and-top-exchanged`, `internal-record-on-the-merge`, and the rejections `record-at-0.5.0-layout`, `three-inputs-three-records`, `two-inputs-four-records`, `one-slot-not-a-template` (the `share` rejections are gone with the field), the payee table of each bundle (`payees`) and its rejections (`payee-index-beyond-the-table`, `payee-table-not-in-first-use-order`, `payee-unused`, `payee-twice-in-the-table`, `payee-empty-script`, `payee-count-above-the-maximum`, `payee-table-missing`); since 0.5.4 (§15.1, §15.5, §7.9) every `bundle` vector gives the transparent `outputs` it creates (transfer, index, value, script) and its `anchor_height` and `expiry_height`, the VB records at the edges of their encoding (`vb-records-at-the-edges`: three outputs, one of value 0 with an empty script, a 253-byte script, a deposit with no change and two inputs), the VB rejections `output-script-length-not-canonical`, `outputs-sum-above-max-money`, `withdrawal-outputs-above-value-balance`, `deposit-input-count-not-canonical`, `deposit-script-sig-length-not-canonical`, `deposit-script-sig-truncated`, the coins a deposit in a bundle may spend (`deposit-script`), and the envelope of a bundle and of a leaf (`envelope`: the transaction's own input and output counts, Sprout or Sapling part, lock time and expiry height at a height, with the result) |
-| `bundle_rules.json` | 15.6, 16.2 | rule sequences: a pool, a bundle as rule B6 sees it, and the verdict per transfer, the provers' pay (since 0.5.0: the tree with its records, `POT_b`, `U_b`, every record's `L_n`, `F_n`, `w_n`, `u_n` and pay; since 0.5.1 a record per proof with its `slot`), undo record and pool after, or the reason the bundle is invalid; block-weight cases; since 0.3.4 `leaf-size` (SPEC-132): the largest leaf transfer and single-system claims at the derived limits, one byte more in each part, the measured leaf pairs, each with `result_0_3_3` under the 0.3.3 constant; since 0.4 profile Y's leaf pairs and `result_0_3_4` under the 0.3.4 limits (SPEC-140); since 0.5.4 `zero-value-output-is-created` (an output of value 0 is created and indexed) |
-| `coinbase.json` | 13.3.12 | since 0.5.0: the record run of a block (`coinbase-run`) and coinbases checked against it (`coinbase`), with a v2 Yellowback quote tag in the `scriptSig`; since 0.5.1 the run over a record per proof and the cap (`run-cap`) |
-| `weight.json` | 16.2 | since 0.5.0: W5's coinbase term (`sizing`, `w5-coinbase`, `w5`); since 0.5.1 sized at 40, 2,005 and 5,460 scripts, with the record counts behind them (`record-count`) and the capacity of one bundle with the payee table (`capacity`, computed) |
+| `bundle_rules.json` | 15.6, 7.9, 13.3.2, 16.2 | rule sequences: a pool (`nullifiers`, `commitments`, `balance`, `utxos`), a bundle as rule B6 sees it, the environment (`h`, `cap`), and the verdict per transfer (`Applied`, `SkipNullifier`, `SkipInput`, `SkipCap`), the fees and `skipped_fees`, the provers' pay (the tree with its records, `POT_b`, `U_b`, every record's `slot`, `L_n`, `F_n`, `w_n`, `u_n` and pay), undo record and pool after, or the reason the bundle is invalid (`Malformed`, `Signature(i)`, `DepositBalance(i)`, `Turnstile(i)`, `NoneApplied`); since 0.6.0 `leaf-connect` (a leaf transfer against the same pool: §7.9 rules 1b and 1c, SPEC-219, SPEC-220; a refused leaf is `Malformed`, `DepositBalance(0)`, `Turnstile(0)` or `Leaf(<skip>)`, with `Leaf(SkipCap)` the value-cap failure) and five `block-sequence` vectors (blocks of leaf transfers and bundles connected and disconnected, each with `running_debit`, `fees`, `skipped_fees` and the chain after: the whole pool withdrawn by one leaf and spent in the next block, a bundled withdrawal of any amount, the turnstile, exact undo, the cap against the running debit); block-weight cases; since 0.3.4 `leaf-size` (SPEC-132): the largest leaf transfer and single-system claims at the derived limits, one byte more in each part, the measured leaf pairs, each with `result_0_3_3` under the 0.3.3 constant; since 0.4 profile Y's leaf pairs and `result_0_3_4` under the 0.3.4 limits (SPEC-140); since 0.5.4 `zero-value-output-is-created` (an output of value 0 is created and indexed) |
+| `coinbase.json` | 13.3.12 | since 0.5.0: the record run of a block (`coinbase-run`) and coinbases checked against it (`coinbase`), with a v2 Yellowback quote tag in the `scriptSig`; since 0.5.1 the run over a record per proof and the cap (`run-cap`); since 0.6.0 the run is unscaled (`values` are `P_s`, `miner_income` the applied fees less the run; no `kf_block`). Rule CB-2 has no vector (it reads the transaction's kind) |
+| `weight.json` | 16.2 | since 0.5.0: W5's coinbase term (`sizing`, `w5-coinbase`, `w5`); since 0.5.1 sized at 40, 2,005 and 5,460 scripts, with the record counts behind them (`record-count`) and the capacity of one bundle with the payee table (`capacity`, computed); since 0.6.0 with unscaled run values (the zero-scaled case is gone: no listed script has the value 0) |
 | `host_index.json` | 17 | tag slots, the incoming slice, its slim layer, its `H_slim` and a holder scan of the slim layer with fetched-slot checks (`itag-slice`, 0.4.4, 0.4.5), flooding by a holder of `k` with wrong `cm` (`slot-flood`, 0.4.5), slot queries in turn and flagging (`slot-queries`, 0.4.5), the slot window's index (`slot-window`, 0.4.5), the session order (`sync-order`), fixed bucket lists (`addr-slots`), posts in their own sessions (`post-session`) and backlog waits (`backlog-delay`; all 0.4.5, SPEC-188 to SPEC-191), every answer checked with one reaction (`answer-checks`, `answer-reaction`), the wait behind a flood (`flood-wait`) and recovery by full restore (`flood-recovery`; all 0.4.6, SPEC-192 to SPEC-195), address answers checked against the pair's root (`addr-root`, `addr-answer`) and the flood's slots a round (`flood-rounds`; both 0.4.7, SPEC-196, SPEC-197), catch-up over several boundaries (`addr-catch-up`) and the cover index range (`addr-cover-range`; both 0.4.8, SPEC-199, SPEC-200), outgoing tag tables with lookups, fixed query counts per sync (`sync-queries`, 0.4.4), path records, package buckets; the DPF's PRG split (`dpf-prg`, SPEC-142) |
 
 Witness layout in `statement.json`: `path` is the 60 siblings of 48 bytes concatenated, level 1
@@ -3812,8 +3470,9 @@ the sum within the limit.
 
 For a bundle transaction in a block at height `h`, in this order:
 
-- **B0 (state).** The pool is not in frozen mode, not paused and not under the bundle-only
-  halt, in the state left by the transactions before it in the block.
+- **B0 (state).** Since 0.6.0 this rule asks nothing: frozen mode, the pause and the bundle-only
+  halt are withdrawn (§13.3.7, §13.3.8, §13.3.11), so no pool state refuses a bundle. (To 0.5.5:
+  the pool is not in frozen mode, not paused and not under the bundle-only halt.)
 - **B1.** The field decodes (§15.1).
 - **B1a (envelope, since 0.5.4).** The transaction has no transparent input, no transparent
   output and no Sprout or Sapling part of its own, its lock time is 0 and its expiry height is
@@ -3833,10 +3492,10 @@ For a bundle transaction in a block at height `h`, in this order:
   with the verification key of the consensus mode. B1 to B5 do not read the nullifier set or
   the transparent outputs, so their result holds wherever in a block the bundle is placed.
 - **B6 (transfers, in list order).** Each transfer is evaluated against the state left by all
-  earlier transactions of the block and all earlier transfers of this bundle. First, a
-  transfer with `vb_out > K` (the window's gross cap, §13.3.5) makes the **bundle invalid**,
-  whether or not the transfer would be skipped (SPEC-99, model B-4): `K` never falls while the
-  pool is not frozen, so the host checks it once. Likewise (since 0.5.5, SPEC-215), a record
+  earlier transactions of the block and all earlier transfers of this bundle. (To 0.5.5 a
+  transfer with `vb_out > K`, the window's gross cap, made the bundle invalid here, SPEC-99; since
+  0.6.0 there is no `K` and a bundled withdrawal of any amount the pool holds is applied, SPEC-226.)
+  First (since 0.5.5, SPEC-215), a record
   output whose script is a vault primitive act, or matches the vault (V) or intent (I) template
   skeleton of the vault primitive (a malformed instance included), makes the **bundle invalid**,
   whether or not the transfer would be skipped: the test is a pure function of the script. Then
@@ -3844,26 +3503,30 @@ For a bundle transaction in a block at height `h`, in this order:
   - **S1.** `nf_1` or `nf_2` is in the nullifier set (spent on chain, earlier in the block, or
     earlier in this bundle, by a transfer or an exit reveal); or
   - **S2.** it is a deposit and an input's outpoint is not an unspent transparent output, or
-    is one that may not be spent at `h` (coinbase maturity, exit maturity, a queued
-    withdrawal's lock, a voided output), or (since 0.5.5) is the output of a coinbase
+    is one that may not be spent at `h` (since 0.6.0 no Yugen rule locks an output: the
+    exit-maturity, queue-lock and voided-output cases of 0.5.5 are withdrawn), or (since 0.5.5) is the output of a coinbase
     transaction, mature or not (SPEC-216), or was created in the same block, or is a coin that a
     rule module registered on the vault primitive tracks in its state after the block's parent
     (for YED: a token, a vault, an intent or an attestor bond; SPEC-215). The module's answer is
     taken once per bundle for all its eligible deposit coins (those that no earlier clause of S1
     or S2 skips), and has three states, tracked, not tracked or unknown; unknown is never "not
     tracked" (see "The module's answer" below); or
-  - **S3.** it is a deposit and `B + vb_in − fee > cap(h)` (§13.3.6).
+  - **S3.** it is a deposit and `B_0 − D − d > cap(h)`: `cap(h)` is the pool cap in force at `h`
+    (§13.3.6), `B_0` the pool balance before the block, `D` the block's running debit as the earlier
+    leaf transfers and applied bundled transfers left it (§13.3.2), and `d = value_balance + fee`
+    the deposit's debit. (`B_0 − D` is the pool balance `B` at this point, so this is 0.5.5's
+    `B + vb_in − fee > cap(h)` with the cap read from the schedule.)
 
   A skipped transfer changes nothing: no nullifier, no commitment, no input spent, no output
-  created, no fee, nothing in `G`, `I` or the queue. Otherwise the transfer MUST pass, or the
+  created, no change of `B` or `D`, and its fee is not a block fee (§13.3.2). Otherwise the transfer MUST pass, or the
   **bundle is invalid**: for a deposit, script verification of every input (§15.5) and the
   balance equation of §15.5 with the inputs' values; for every transfer,
-  `B + vb_in ≥ vb_out + fee` (§13.3.2). It is then **applied**: its nullifiers are added, its
-  commitments appended (`cm_1`, then `cm_2`), `B` changes by `vb_in − vb_out − fee`, its
-  inputs are spent, and its outputs are created; a withdrawal is classified by §13.3.5 with
-  `a = vb_out` at this point and its outputs are immediate, maturing or queued accordingly
-  (a queued withdrawal is applied; its outputs wait in the queue). Change outputs of a deposit
-  are ordinary outputs.
+  the turnstile and rule DR of §13.3.2 (`0 ≤ B − d ≤ MAX_MONEY` and
+  `−MAX_MONEY ≤ D + d ≤ MAX_MONEY`; `bad-yugen-turnstile`). It is then **applied**: its nullifiers
+  are added, its commitments appended (`cm_1`, then `cm_2`), `B` changes by `−d`
+  (`vb_in − vb_out − fee`) and `D` by `d`, its inputs are spent, and its outputs are created. The
+  outputs of a withdrawal and the change outputs of a deposit are ordinary outputs: since 0.6.0 no
+  withdrawal is classified, delayed or queued (§13.3.5).
 - **B7 (zero-applied rule).** At least one transfer was applied; otherwise the bundle is
   invalid.
 - **B8 (provers' pay).** Each claimed record is owed `pay(n)` of §13.3.3 from the bundle's applied
@@ -3872,9 +3535,8 @@ For a bundle transaction in a block at height `h`, in this order:
   since 0.5.5 it is also the record of every S2 decision the module made, read back when the block
   is re-validated, below), the nullifiers added,
   the number of commitments appended, the inputs spent with their coins, the outputs created,
-  and `B`, `G`, `I` and the queue length before the bundle. Disconnecting the block reverses
-  exactly this record, together with the block's own record (§13.3.2), which holds `G`, `I`
-  and the window before the block for every block (SPEC-98).
+  and `B` before the bundle. Disconnecting the block reverses exactly this record, together with
+  the block's own record (§13.3.2).
 
 Why each case is a skip or a failure. A condition that someone other than the host can bring
 about after the host built the bundle is a skip: a nullifier spent first (S1), a transparent
@@ -3930,13 +3592,14 @@ Interactions, each modelled in `tests/bundle.rs` and fixed by `bundle_rules.json
 - *Skip rule and the zero-applied rule.* A bundle is its transfers in order: connecting them
   as one-transfer bundles gives the same state, a skipped transfer being a bundle that is
   invalid alone.
-- *Outflow cap, queue and maturity.* Withdrawals of a bundle draw on the window's `K` and `Ks`
-  in list order; a bundle never takes `G` above `K` or `I` above `Ks`; a queued withdrawal is
-  debited from `B` here and never again (SPEC-96); a withdrawal above `K` is a failure.
-- *Frozen mode.* Outputs created by a bundle are voided at a freeze exactly as a leaf
-  transfer's (§13.3.8): unmatured and queued ones become claims.
-- *Reorganisation.* Disconnecting restores the nullifier set, the tree length, `B`, `G`, `I`,
-  the queue and the transparent outputs; a nullifier that a skipped transfer shares with an
+- *Withdrawals.* Since 0.6.0 a bundled withdrawal is bounded only by the turnstile: any amount
+  the pool holds is applied, and its outputs are spendable at once (§13.3.5). The cap never skips
+  or refuses it (§13.3.6).
+- *The pool cap.* Deposits of a bundle draw on the room under `cap(h)` in list order, after the
+  earlier transactions of the block; one that does not fit is skipped (S3) and a later, smaller
+  one may still be applied.
+- *Reorganisation.* Disconnecting restores the nullifier set, the tree length, `B` and the
+  transparent outputs; a nullifier that a skipped transfer shares with an
   earlier block stays spent (T-2).
 
 ### 15.7 What the node recomputes and what the proofs give
@@ -4124,21 +3787,11 @@ follow them (0.4 to 0.5.1: 4,345; 4,186,711); **the root proof sizes are still t
 from measurement at the revision-9 query counts** (SPEC-168: the "every t" convention adds 1.8 % to
 3.7 % of proof bytes by the size model, `yugen-proofs` `docs/decision-qrom-counting.md` §2.2); they
 stand here as provisional figures at the earlier counts, and the fee figures below use 0.4's 4,345 as a
-reference load only (not restated in 0.5.2). The fee budget of §13.3.5 (SPEC-148, per block since 0.4.1, SPEC-156, with
-the excess counted to `G` since 0.4.2, SPEC-167) does not change capacity: every transfer that fits
-is valid and applied, and only who receives its fee changes. At these figures, `RATCHET_C0`, the
-provisional `OUTFLOW_FEE_PERMILLE` = 250 and `OUTFLOW_FEE_EXCESS_PERMILLE` = 500, a block is paid
-its fee income in full up to 581 bundled transfers at `BASE_FEE` whatever the window's withdrawals
-(`kf` = 56,966,145 zatoshi) and up to 1,743 (40.1 % of the 4,345 a full block holds; `kf + af` =
-170,898,436 zatoshi) while the gross cap has room; a full block pays its miner and hosts 1.709 YEC
-of its 4.258 YEC of fee income (0.4.1: 0.570 YEC) and the rest to the reserve, and the excess it
-is paid is counted to `G`, so under sustained full blocks half of `K` a window goes to fees and
-honest withdrawals beyond the other half queue. `LEAF_PROOF_FEE` (0.4's 140,300; 155,600 since 0.5.2) is unaffected, since the
-leaf route's fee income (at most 1,872,976 zatoshi a block since 0.5.2) stays below `kf`. That the miner of a
-full block is still paid below the fees its block carries is the trade the fee constraint of
-§13.3.1 asks each release to make against its design load; paying it in full at `RATCHET_C0`
-would need a higher `OUTFLOW_FEE_PERMILLE` and with it a higher forger's rate (SPEC-167). (0.4:
-`Kf` = 2,625 YEC a window, reached by full blocks in a window's 617th block.)
+reference load only (not restated in 0.5.2). Since 0.6.0 no fee budget applies (§13.3.3, SPEC-230):
+every transfer that fits is valid and applied, and the miner and the provers of a block are paid
+the whole of its applied Yugen fees, 4.258 YEC for 0.4's full block of 4,345 bundled transfers at
+`BASE_FEE`. (0.4 to 0.5.5 paid at most a per-block budget of it, 1.709 YEC at the first cap, and
+the rest into the canary reserve.)
 
 **The reservation.** By W5 the bundles and recursion claims of a block leave `LEAF_RESERVE`
 of weight and `LEAF_BYTES_RESERVE` of block bytes unused, and by W4 no valid leaf transfer
@@ -4769,15 +4422,16 @@ root proof, or a tree whose every proof is published, is free of C2. Sources: th
 `docs/what-is-proven.md` did not exist at `e6a2d23`, when this was written; when it does, this
 paragraph is checked against it. Every number here is taken from those documents, not recomputed.
 
-**What the outflow caps give, stated plainly.** The gross cap `K` a window, the fee budget `Kf`
-and the ratchet (§13.3.5, §13.3.6) limit the **rate** at which value can leave the pool, **not the
-total**. If both proof systems are broken, or a collision of the binding set is found, and the
-attacker claims no canary, counterfeit notes are indistinguishable from honest ones and can drain
-the whole pool at `K + Kf` a window (withdrawals and the fee excess within `K`, the base fee
-income collected as miner or host within `Kf`, SPEC-167; `1.25 K`, 3,281.25 YEC at `RATCHET_C0`, at the provisional values; SPEC-161, model
-finding O-6: 0.4 wrote `K`), until people notice and the miners pause the pool (§13.3.7) or a release freezes it
-(§13.3.8). Nothing detects such an attacker automatically; the canaries (§13.2) detect only one
-that chooses to claim. (S) and (B) differ in **when** an attack can be prepared and whether it can
+**What the pool's rules give if these levels fail, stated plainly (since 0.6.0, §13.3.10).** Nothing
+limits the rate at which value can leave the pool. If both proof systems are broken, or a collision
+of the binding set is found, counterfeit notes are indistinguishable from honest ones and can drain
+the whole pool, up to the cap in force (§13.3.6), **at once**: in one block, with no delay, no alarm
+and no recall. Nothing detects such an attacker, no canary exists to be claimed (§13.2), and there is
+no pause, freeze or settlement: the only response is a new release. What holds whatever fails inside
+the pool is the turnstile and the supply identity (§13.3.2): the pool pays out no more than was paid
+in, and no YEC is created outside it or taken from another pool. (To 0.5.5 the gross cap `K`, the fee
+budget and the ratchet limited the rate to `K + Kf` a window; they are withdrawn, SPEC-226.) (S) and
+(B) differ in **when** an attack can be prepared and whether it can
 be repaired, not in how much it can take: a soundness forgery must be found online, after its
 anchor block exists and within 194 honest blocks of it at most (§7.3, SPEC-160), and a release can raise the rows; a binding collision can be searched for offline
 before the colliding note is made, and a note already in the tree keeps its digest length for
@@ -5541,8 +5195,8 @@ only for proofs in the published tree. (i) *Critical-path tasks* (the upper leve
 Internal proofs are in flight) are placed by measured proof time and latency, not priced: the miners
 that get them earn more tasks a second. (ii) *Speculative duplicates that lose* are not in the tree
 and have no record. A bundling node or pool that wants duplicates and reserved provers MAY pay a
-**standby payment** from the includer's own part of the fees (at least 387‰ of `p`, with unclaimed
-pay and residue, §13.3.3), as an output in the free coinbase head or off chain, under a policy it
+**standby payment** from the includer's own part of the fees (at least 400‰ of the bundles' applied
+fees, with unclaimed pay and residue, §13.3.3), as an output in the free coinbase head or off chain, under a policy it
 declares; it is a pool's promise and no consensus rule, like the pool fee.
 
 **The coinbase templates.** `getblocktemplate`, `getcoinbasetemplatefor` and `getbundletemplate` MUST
