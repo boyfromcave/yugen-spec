@@ -192,50 +192,17 @@ pub fn hrp_request(network: u8) -> &'static str {
     }
 }
 
-// Consensus safety rules (§13.3). PROVISIONAL; step 1.7 and decisions SQ-11, SQ-19,
-// SQ-20, SQ-21. YEC amounts in zatoshi.
-/// Value-cap ratchet: start value (0.1% of 21M YEC), doubling period (three months
-/// of 75-second blocks) and ceiling (raised only by a release).
-pub const RATCHET_C0: u64 = 2_100_000_000_000;
-pub const RATCHET_P: u32 = 103_680;
-pub const RATCHET_CMAX: u64 = 64 * RATCHET_C0;
-/// Outflow window, its gross cap `K`, its immediate budget `Ks`, and the largest
-/// withdrawal that may be immediate (`tau`).
-pub const OUTFLOW_WINDOW: u32 = 1152;
-/// Since 0.3 (SPEC-83, model S-5) the cap and the budget are fractions: `K` is
-/// this many permille of `cap` at the first height of the window, and `Ks` this
-/// many permille of `K`. At activation they equal the fixed amounts of 0.2.2.
-pub const OUTFLOW_CAP_PERMILLE: u64 = 125;
-pub const OUTFLOW_IMMEDIATE_PERMILLE: u64 = 250;
-pub const SMALL_WITHDRAWAL_MAX: u64 = 10_000_000_000;
-/// Since 0.4 (SPEC-148, model O-4): the window's fee budget is
-/// `Kf = floor(K * OUTFLOW_FEE_PERMILLE / 1000)`; since 0.4.1 (SPEC-156, model
-/// finding O-5) the pool pays out at most `floor(Kf / OUTFLOW_WINDOW)` of fee
-/// income a block, and a block's fee income beyond it goes to the canary
-/// reserve. A safety parameter, provisional: 250 since 0.4.1 (SPEC-158, was
-/// 1000), so a forger who broke both systems extracts at most `1.25 K` a
-/// window. Since 0.4.2 (SPEC-166) the fee constraint of §13.3.1 reads
-/// `kf + af >= x_h`, `x_h` the fee income of the fullest block at the design
-/// load; step 1.7 calibrates it.
-pub const OUTFLOW_FEE_PERMILLE: u64 = 250;
-/// Since 0.4.2 (SPEC-167, the lead architect's ruling on the models' option (v)):
-/// a block's fee income above `kf` is paid up to `af = floor(floor(K * φ / 1000) /
-/// OUTFLOW_WINDOW)` more, within the room the gross cap has left (`K - G`), and
-/// counted to `G`; `φ` = this parameter. Provisional.
-pub const OUTFLOW_FEE_EXCESS_PERMILLE: u64 = 500;
-/// Exit maturity, doubled once when the trigger outflow (§13.3.5 since 0.4.3: what
-/// the `OUTFLOW_WINDOW` blocks before the output's block counted to `G`, less the
-/// fee excess) exceeds this many permille of the pool at the start of that block.
-pub const EXIT_MATURITY: u32 = 1152;
-pub const MATURITY_DOUBLE_PERMILLE: u64 = 50;
-/// Miner-signalled pause.
-pub const HALT_SIGNAL_WINDOW: u32 = 288;
-pub const HALT_SIGNAL_NEED: u32 = 231;
-pub const PAUSE_BLOCKS: u32 = 1152;
-pub const PAUSE_COOLDOWN: u32 = 1152;
+// Consensus safety rules (§13.3). YEC amounts in zatoshi.
+/// Since 0.6.0 (SPEC-227): the pool cap of every network's schedule at Yugen's
+/// activation, 1,000,000 YEC, one entry at height 0 (`safety::CapSchedule`). A
+/// later release raises the cap by adding an entry, up to `MAX_MONEY`. The
+/// ratchet, outflow, maturity, pause, bounty, reserve and frozen-mode
+/// parameters of 0.5.5 are withdrawn with their rules (SPEC-226, SPEC-231).
+pub const POOL_CAP_AT_ACTIVATION: u64 = 1_000_000 * 100_000_000;
+const _: () = assert!(POOL_CAP_AT_ACTIVATION <= MAX_MONEY);
 /// Bundle mining (§13.3.3, §15.2, since 0.5.0, SPEC-202 to SPEC-204): the provers'
 /// pot per bundle, in permille of the bundle's applied fees, and the least part of
-/// the block's fee outflow the includer keeps. `HOST_SHARE_MAX_PERMILLE` (500) and
+/// a bundle's applied fees the includer keeps. `HOST_SHARE_MAX_PERMILLE` (500) and
 /// `HOST_SCRIPT_MAX` (64) of 0.4.9 are retired.
 pub const PROVER_PERMILLE: u64 = 600;
 pub const MINER_MIN_PERMILLE: u64 = 200;
@@ -261,35 +228,13 @@ pub const RECORD_RUN_MAX: usize = 5460;
 pub const PAY_FRAC_BITS: u32 = 16;
 /// The payout script lengths a record may carry: none, P2SH, P2PKH, `TX_PQPKH`.
 pub const PAYOUT_SCRIPT_LENS: [usize; 4] = [0, 23, 25, 35];
-/// Canary bounties: the canary-root bounty output (outside the pool) and the
-/// settlement bounty paid last in frozen mode.
-pub const CANARY_ROOT_BOUNTY: u64 = RATCHET_C0 / 20;
-/// Since 0.3 (SPEC-84, review R-15) a bounty entitlement is a share of the pool
-/// with a floor: `max(min, floor(B * permille / 1000))`.
-pub const BOUNTY_MIN: u64 = RATCHET_C0 / 20;
-pub const BOUNTY_FREEZE_PERMILLE: u64 = 100;
-pub const BOUNTY_SYSTEM_PERMILLE: u64 = 50;
-pub const BOUNTY_RECURSION_PERMILLE: u64 = 50;
-/// Since 0.3.1 (SPEC-105, model I-1): what a canary claim is paid at its own
-/// transaction (enough for fees; the rest is paid at a settlement or a
-/// confirming release), and the factor by which the measured over-claim is
-/// taken off the deferred part.
+/// The most a canary claim was paid at its own transaction (SPEC-105). Canary
+/// claims are withdrawn from this release (SPEC-231); the constant is kept only
+/// for the reserved claim formats' vectors (`bundle.json` kind `recursion-canary`).
 pub const BOUNTY_AT_CLAIM: u64 = 100_000_000;
-pub const BOUNTY_NET_LAMBDA: u64 = 2;
-/// Since 0.3.1 (SPEC-106): the canary reserve outside the pool pays the four
-/// pausing canaries (systems A and B, recursion A and B). It starts at the sum
-/// of the four 0.3 bounty outputs it replaces and accrues this many permille of
-/// the applied Yugen fees of every block.
-pub const CANARY_RESERVE_INIT: u64 = RATCHET_C0 / 10;
-pub const CANARY_RESERVE_PERMILLE: u64 = 20;
-const _: () = assert!(CANARY_CLAIM_MIN <= BOUNTY_AT_CLAIM && BOUNTY_NET_LAMBDA > 1);
-const _: () = assert!(PROVER_PERMILLE + CANARY_RESERVE_PERMILLE + MINER_MIN_PERMILLE <= 1000);
-const _: () = assert!(CANARY_RESERVE_INIT >= 4 * BOUNTY_AT_CLAIM);
-/// Frozen mode: claim window, then the late window.
-pub const FROZEN_CLAIM_WINDOW: u32 = 8064;
-pub const FROZEN_LATE_WINDOW: u32 = 40_320;
-const _: () = assert!(OUTFLOW_CAP_PERMILLE < 1000 && OUTFLOW_IMMEDIATE_PERMILLE <= 1000 && OUTFLOW_FEE_PERMILLE <= 1000 && OUTFLOW_FEE_EXCESS_PERMILLE <= 1000);
-const _: () = assert!(HALT_SIGNAL_NEED * 10 >= HALT_SIGNAL_WINDOW * 8);
+const _: () = assert!(CANARY_CLAIM_MIN <= BOUNTY_AT_CLAIM);
+/// Release constraint (§13.3.1 since 0.6.0; 0.5.5 had the reserve share as a third term).
+const _: () = assert!(PROVER_PERMILLE + MINER_MIN_PERMILLE <= 1000);
 
 // Bundles, fees and weight (§15, §16). PROVISIONAL where marked in spec §2.
 /// Leaves of one sub-bundle, children of one merge, merge levels (since 0.4.9,

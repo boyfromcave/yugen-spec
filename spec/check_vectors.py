@@ -413,13 +413,32 @@ eq(PRF(0x15, nk, H(0x26, b"") + cm), hx(c["nf"]), "canary nf"); eq(tree_root([H(
 c2 = load("canary.json")[1]                      # 13.2.1, 13.2.2: the single-system and recursion canary roots
 eq([H(0x28, b""), H(0x29, b""), H(0x2a, b"")], [hx(c2[x]) for x in ("canary_a_root", "canary_b_root", "canary_r_root")], "canary roots A, B, R")
 
-# section 13.3: the safety arithmetic, from the formulas of §13.3
-def cap(h, h0, C0, P, Cmax, hf):
-    if hf is not None: h = min(h, hf)
-    if h <= h0: return C0
-    q, r = divmod(h - h0, P); X = C0 << q
-    return Cmax if X >= Cmax else min(Cmax, X + X * r // P)
-floor_stale = 0
+# section 13.3: the safety arithmetic, from the formulas of §13.3. Since 0.6.0 (free movement,
+# SPEC-226 to SPEC-233): the provers' pay (13.3.3) and the pool cap schedule with the turnstile and
+# the block's running debit (13.3.2, 13.3.6). The ratchet, outflow, maturity, pause, bounty, reserve,
+# fee-budget and settlement checks of 0.5.5 are gone with their rules and their vectors.
+MAX_MONEY = 2_100_000_000_000_000
+def well_formed(sched):                          # 13.3.6: the five conditions
+    return (len(sched) > 0 and sched[0][0] == 0
+            and all(sched[i][0] < sched[i + 1][0] for i in range(len(sched) - 1))
+            and all(sched[i][1] <= sched[i + 1][1] for i in range(len(sched) - 1))
+            and all(0 <= c <= MAX_MONEY for _, c in sched))
+def cap_at(sched, h):                            # the cap of the last entry whose height is at or below h
+    return [c for hh, c in sched if hh <= h][-1]
+def pool_block(cap, B0, ts):                     # 13.3.2 (turnstile, rule DR), 13.3.6 (leaf deposit), 15.6 S3
+    B, D, fees, skipped, steps = B0, 0, 0, 0, []
+    for t in ts:
+        vb = int(t["vb_out"]) - int(t["vb_in"]); fee = int(t["fee"]); d = vb + fee
+        after = B - d
+        if vb < 0 and not t["leaf"] and after > cap:               # S3: decided before the turnstile; nothing moves
+            skipped += fee; steps.append((d, "skipped", B, D)); continue
+        if not (0 <= after <= MAX_MONEY) or not (-MAX_MONEY <= D + d <= MAX_MONEY):
+            steps.append((d, "bad-yugen-turnstile", B, D)); return steps, "bad-yugen-turnstile", B0, 0, 0, 0
+        if vb < 0 and t["leaf"] and after > cap:
+            steps.append((d, "bad-yugen-value-cap", B, D)); return steps, "bad-yugen-value-cap", B0, 0, 0, 0
+        B, D, fees = after, D + d, fees + fee; steps.append((d, "applied", B, D))
+    return steps, "valid", B, D, fees, skipped
+
 # 13.3.3 since 0.5.1 (SPEC-207, SPEC-209): provers' pay per proof, written from the text.
 PROVER_PERMILLE, MINER_MIN_PERMILLE, PAY_FRAC_BITS = 600, 200, 16
 WORK_A = [4, 9, 13, 17]                          # provisional: System A's proof of a node of k inputs
@@ -465,53 +484,21 @@ def block_owed(pays):                            # P_s in first-paid order, with
     return out
 def papplied(a): return [None if x is None else (int(x[0]), int(x[1])) for x in a]
 
+npc = 0
 for v in load("safety.json"):
     k = v["kind"]
-    if k == "ratchet":
-        eq(cap(v["h"], v["h0"], int(v["c0"]), v["p"], int(v["cmax"]), v["frozen_at"]), int(v["cap"]), "ratchet")
-    elif k == "outflow":
-        a, G, I, K, Ks, tau = (int(v[x]) for x in ("amount", "gross", "immediate", "k", "ks", "tau"))
-        r = "Queued" if G + a > K else ("Immediate" if a <= tau and I + a <= Ks else "Maturing")
-        eq(r, v["result"], "outflow")
-    elif k == "maturity":
-        eq(2304 if int(v["trailing_gross"]) * 1000 > int(v["pool_balance"]) * 50 else 1152, v["blocks"], "maturity")
-    elif k == "pause":
-        end = cool = 0; paused = []
-        sig = lambda h: any(a <= h < b for a, b in v["signal_from_to"])
-        for h in range(3000):
-            if sig(h):
-                if h < end or h >= cool: end = h + 1152; cool = end + 1152
-            paused.append(h < end)
-        rng, st = [], None
-        for h, x in enumerate(paused + [False]):
-            if x and st is None: st = h
-            if not x and st is not None: rng.append([st, h]); st = None
-        eq(rng, v["paused_ranges"], "pause ranges")
-        for c, m, want in v["maturity_examples"]:
-            h, left = c, m
-            while left: h += 1; left -= 0 if (h < 3000 and paused[h]) else 1
-            eq(h, want, "maturity under pause")
-    elif k == "outflow-caps":                    # 13.3.5 since 0.3: K and Ks as fractions of cap at the window start
-        c = int(v["cap_at_window_start"])
-        if "h" in v:
-            ws = v["h0"] + (v["h"] - v["h0"]) // 1152 * 1152; eq(ws, v["window_start"], "window start")
-            eq(cap(ws, v["h0"], 2_100_000_000_000, 103_680, 64 * 2_100_000_000_000, None), c, "cap at window start")
-        K = c * 125 // 1000; eq(str(K), v["k"], "K"); eq(str(K * 250 // 1000), v["ks"], "Ks")
-    elif k == "host-fees" and "tree_encoding" in v:   # 15.2: a merge of one child carries no record list
+    if k == "host-fees" and "tree_encoding" in v:   # 15.2: a merge of one child carries no record list
         e = hx(v["tree_encoding"])                # the payee table, then 0x01 || 0x01 || node_1
         p_ = 2
         for _ in range(int.from_bytes(e[0:2], "little")): p_ += 1 + e[p_]
         # with a record index written after k, its bytes 01 00 are read as the child: a merge of no children
         eq("Arity" if e[p_:p_ + 2] == b"\x01\x01" and e[p_ + 2:p_ + 4] == b"\x01\x00" else "ok", v["result"], "host fees " + v["name"])
-    elif k == "host-fees" and "bundles" in v:     # 13.3.3 at block level since 0.5.0: P_s first paid, scaled by p / x, zeros dropped
+    elif k == "host-fees" and "bundles" in v:     # 13.3.3 at block level since 0.6.0 (SPEC-230): P_s first paid, unscaled; the miner keeps the rest
         pays = [bundle_pay(ptree(b_["tree"]), papplied(b_["applied"])) for b_ in v["bundles"]]
         F = sum(x[0] for x in pays); owed = block_owed(pays)
-        K = 2_100_000_000_000 * 125 // 1000; eq(str(K), v["k"], "K at C0")
-        x = F - F * 20 // 1000; p = min(x, int(v["kf_block"])); vals = [o[1] * p // x for o in owed]
-        eq([str(F), str(x), str(p), [[o[0].hex(), str(o[1]), o[2]] for o in owed], [str(y) for y in vals], str(p - sum(vals)),
-            [[o[0].hex(), str(y)] for o, y in zip(owed, vals) if y > 0]],
-           [v["fees"], v["income"], v["paid"], v["owed"], v["values"], v["miner"], v["run"]], "host fees " + v["name"])
-        eq(p < x and 0 in vals, True, "the budget binds and a value scales to 0")
+        eq([str(F), [[o[0].hex(), str(o[1]), o[2]] for o in owed], str(F - sum(o[1] for o in owed)), [[o[0].hex(), str(o[1])] for o in owed]],
+           [v["fees"], v["owed"], v["miner"], v["run"]], "host fees " + v["name"])
+        eq(all(o[1] > 0 for o in owed) and 10 * (F - sum(o[1] for o in owed)) >= 4 * F, True, "no zero-value entry; the includer keeps at least 400 permille")
     elif k == "host-fees":                       # 13.3.3 since 0.5.0 (SPEC-202): POT, u_n, U_b, pay(n); unclaimed and residue to the includer
         fees, pot, U, recs = bundle_pay(ptree(v["tree"]), papplied(v["applied"]))
         got = [dict(script=r["script"].hex(), slot=r["slot"], l=r["l"], f=str(r["f"]), w=r["w"], u=str(r["u"]), pay=str(r["pay"])) for r in recs]
@@ -527,324 +514,31 @@ for v in load("safety.json"):
         if v["name"] == "HF-2-uniform":             # one class: pay follows the weights
             eq([r["w"] for r in recs], [17, 41, 41, 41] + [17, 35, 35, 37] * 4, "HF-2 weights")
             eq(all(r["pay"] == pot * r["w"] // sum(x["w"] for x in recs) for r in recs), True, "HF-2 by work")
-    elif k == "bounty":                          # 13.3.4 since 0.3.1: entitlement, the part paid at the claim, the bounty claim
-        e = max(int(v["min"]), int(v["pool_balance"]) * v["permille"] // 1000); eq(str(e), v["entitlement"], "entitlement")
-        now = min(int(v["at_claim"]), e); eq(str(now), v["paid_now"], "paid now"); eq(str(e - now), v["bounty_claim"], "bounty claim")
-    elif k == "bounty-shares":                   # 13.3.9 since 0.3.4 (SPEC-129): capped by the sources, then net of lambda times the over-claim
-        cl = [int(x) for x in v["claims"]]; left = max(0, min(sum(cl), int(v["available"])) - v["lambda"] * int(v["over_claim"])); paid = []
-        for c in cl: x = min(c, left); left -= x; paid.append(str(x))
-        eq(paid, v["paid"], "bounty shares")
-    elif k == "bounty-incentive":                # 13.3.4: T + now + max(0, E - now - lambda * measured), against E
-        E, now, T, L, lam = int(v["entitlement"]), int(v["at_claim"]), int(v["stolen"]), int(v["unclaimed_honest"]), v["lambda"]
-        m = max(0, T - L); eq(str(m), v["measured_over_claim"], "measured")
-        pay = T + min(now, E) + max(0, E - min(now, E) - lam * m); eq(str(pay), v["payoff"], "payoff " + v["name"])
-        eq(str(T + now + max(0, E - now - m)), v["payoff_lambda_1"], "payoff under 0.3")
-        eq(T == 0 or pay < E, v["firing_at_once_strictly_better"], "dominance " + v["name"])
-        if L == 0 and T > 0: eq(pay < E, T < E - now, "dominance iff T < E - now")
-    elif k == "funded-note-withdrawal":          # 13.3.4 since 0.3.1: exactly BOUNTY_AT_CLAIM
-        eq(int(v["vb_out"]) == int(v["at_claim"]), v["valid"], "funded note withdrawal")
-    elif k == "canary-reserve":                  # 13.3.4 since 0.3.1: the canary reserve
-        bal, unf = int(v["init"]), 4
-        for st in v["steps"]:
-            a, op = int(st["amount"]), st["op"]
-            free = lambda: max(0, bal - unf * int(v["at_claim"]))
-            if op == "accrue": x = a * v["permille"] // 1000; bal += x; eq(str(x), st["result"], "accrual")
-            elif op == "claim":
-                if unf == 0: r = "NoneLeft"
-                elif not 100_000_000 <= a <= int(v["at_claim"]): r = "ClaimAmount"
-                else: unf -= 1; bal -= a; r = str(a)
-                eq(r, st["result"], "reserve claim")
-            elif op == "deferred": x = min(a, free()); bal -= x; eq(str(x), st["result"], "reserve deferred")
-            eq([str(bal), unf, str(free())], [st["balance"], st["unfired"], st["free"]], "reserve state")
-    elif k == "canary-reserve-rearm":            # 13.3.4 since 0.4.2 (SPEC-164): a clear re-arms a fired canary; the upgrade funds the reserve up to unfired x BOUNTY_AT_CLAIM
-        bal, unf, bac = int(v["init"]), 4, int(v["at_claim"])
-        for st in v["steps"]:
-            a, op = int(st["amount"]), st["op"]
-            free = lambda: max(0, bal - unf * bac)
-            if op == "claim":
-                if unf == 0: r = "NoneLeft"
-                elif not 100_000_000 <= a <= bac: r = "ClaimAmount"
-                else: unf -= 1; bal -= a; r = str(a)
-            elif op == "rearm": unf += 1; f_ = max(0, unf * bac - bal); bal += f_; r = str(f_)
-            elif op == "deferred": x = min(a, free()); bal -= x; r = str(x)
-            else: r = None
-            eq([r, str(bal), unf, str(free())], [st["result"], st["balance"], st["unfired"], st["free"]], "reserve re-arm " + op)
-        eq(bal >= unf * bac, True, "every unfired canary payable")
-    elif k == "maturity-trigger":                # 13.3.5 since 0.4.3 (SPEC-170, SPEC-171; M-1, M-2): the OUTFLOW_WINDOW blocks before the output's block, less the fee excess; B at that block's start; a served entry created when served
-        W, pm, M_, B0 = v["window"], v["permille"], v["exit_maturity"], int(v["b0"])
-        cnt, exc, deb = [0] * v["heights"], [0] * v["heights"], [0] * v["heights"]
-        for f_, t_, c_, e_, d_ in v["runs"]:
-            for x in range(f_, t_ + 1): cnt[x], exc[x], deb[x] = int(c_), int(e_), int(d_)
-        mat = lambda tr, b: 2 * M_ if tr * 1000 > b * pm else M_
-        trig = lambda h, own, ex: sum(cnt[x] - (0 if ex else exc[x]) for x in range(max(0, h + own - W), h + own))
-        for o in v["outputs"]:
-            h = o["h"]; b = B0 - sum(deb[:h]); t = trig(h, 0, False); t42 = trig(h, 0, True); to = trig(h, 1, False)
-            eq([str(b), str(t), mat(t, b), str(t42), mat(t42, b), str(to), mat(to, b)],
-               [o["b_start"], o["trigger"], o["blocks"], o["trigger_0_4_2"], o["blocks_0_4_2"], o["trigger_own_block"], o["blocks_own_block"]], "maturity trigger " + v["name"])
-            if o["created_by"] == "served":
-                q = o["queued_at"]; bq = B0 - sum(deb[:q]); tq = trig(q, 0, False)
-                eq([str(bq), str(tq), mat(tq, bq)], [o["b_start_when_queued"], o["trigger_if_created_when_queued"], o["blocks_if_created_when_queued"]], "queued entry read at queueing " + v["name"])
-    elif k == "canary-release-trace":            # 13.2.1 since 0.4.2 (SPEC-163, R-1): records cleared only at an upgrade with a new BRANCH_ID; a claim is valid only under the branch of its block
-        W, P, rule, br = v["window"], v["pause_blocks"], v["rule"], v["initial_branch"]
-        fired, standing, cleared, end, frozen, stale, upgraded = set(), set(), {"A": 0, "B": 0}, 0, False, 0, False
-        for st in v["steps"]:
-            h = st["h"]
-            if st["op"] == "upgrade":
-                upgraded = True
-                if rule == "0.4.2": br = st["new_branch"]                    # since 0.4.3 (V-4): the floor alone does not change BRANCH_ID
-                re_ = []
-                for i, s_ in enumerate("AB"):
-                    x = False
-                    if st["clear"][i]: x = s_ in fired; fired.discard(s_); standing.discard(s_); cleared[s_] = h
-                    re_.append(x)
-                r = "rearmed [" + ", ".join("true" if x else "false" for x in re_) + "]"
-            else:
-                s_, a, cb = st["system"], st["anchor"], st["claim_branch"]
-                if st["fresh"]: eq(cb, br, "a fresh claim is computed under the branch in effect")
-                if frozen: r = "Invalid(Frozen)"
-                elif not (a < h and h - a <= W): r = "Invalid(Anchor)"
-                elif cb != br: r = "Invalid(Branch)"
-                elif rule == "anchor-height-floor" and a < cleared[s_]: r = "Invalid(AnchorFloor)"
-                elif s_ in fired: r = "Invalid(AcceptedBefore)"
-                else:
-                    fired.add(s_)
-                    if ({"A", "B"} - {s_}) & standing: frozen = True; r = "Freeze"
-                    else: end = max(end, h + P + 1); r = "Pause"
-                    standing.add(s_)
-                    if not st["fresh"] and upgraded: stale += 1                # held from before an upgrade, accepted after it
-            eq([r, br, ["A" in standing, "B" in standing], end, frozen], [st["result"], st["branch_after"], st["standing_after"], st["pause_end_after"], st["frozen_after"]],
-               "canary release trace " + v["name"] + " " + rule)
-        if rule == "0.4.2": eq(stale, 0, "no claim held from before an upgrade is accepted after it")
-        if rule == "anchor-height-floor": floor_stale += stale             # V-4: the floor alone lets held claims fire
-    elif k == "system-canaries":                 # 13.2.1 since 0.3.1: the second standing system freezes
-        fired, standing = set(), set()
-        for st in v["steps"]:
-            op = st["op"]
-            if op.startswith("release"): standing.discard(op[-1]); fired.discard(op[-1]); r = "ok"    # since 0.4.2 (SPEC-163) the clear re-arms
-            elif op in fired: r = "Invalid"
-            else: fired.add(op); r = "Freeze" if ({"A", "B"} - {op}) & standing else "Pause"; standing.add(op)
-            eq(r, st["result"], "system canaries " + v["name"])
-    elif k == "fee-outflow":                     # 13.3.3, 13.3.5 since 0.4.1 (SPEC-156, O-5): p = min(x, kf), kf = floor(Kf / OUTFLOW_WINDOW); hosts floor(P_s p / x); x - p to the reserve
-        K = 2_100_000_000_000 * 125 // 1000; Kf = K * 250 // 1000; kfb = Kf // 1152
-        eq([str(K), str(Kf), str(kfb)], [v["k"], v["kf"], v["kf_block"]], "K, Kf and kf at C0")
-        F, owed = int(v["fees"]), [int(x) for x in v["owed"]]
-        af = K * 500 // 1000 // 1152; g0 = int(v["g_before"]); eq(str(af), v["af_block"], "af at C0")   # 0.4.2 (SPEC-167): af = floor(floor(K phi / 1000) / OUTFLOW_WINDOW), phi 500
-        rs = F * 20 // 1000; x = F - rs; p = min(x, kfb); b0 = p; e = min(x - p, af, K - g0); p += e; hs = [o * p // x if x else 0 for o in owed]
-        eq([str(rs), str(x), str(b0), str(e), str(g0 + e), str(p), [str(h_) for h_ in hs], str(p - sum(hs)), str(x - p)],
-           [v["reserve_share"], v["income"], v["base"], v["excess"], v["g_after"], v["paid"], v["hosts"], v["miner"], v["over_budget"]], "fee outflow " + v["name"])
-    elif k == "fee-fill":                        # 13.3.5 since 0.4.2 (SPEC-167): miner pay at a fill of 4,345 bundled transfers at BASE_FEE, G with room
-        K = 2_100_000_000_000 * 125 // 1000; kfb = K * 250 // 1000 // 1152; af = K * 500 // 1000 // 1152
-        F = 4_345 * 100_000 * v["fill_percent"] // 100; x = F - F * 20 // 1000; p = min(x, kfb) + min(x - min(x, kfb), af, K)
-        eq([str(F), str(x), str(kfb), str(af), str(p), str(min(x, kfb)), p * 1000 // x if x else 0],
-           [v["fees"], v["income"], v["kf_block"], v["af_block"], v["paid"], v["paid_0_4_1"], v["paid_permille_of_income"]], "fee fill " + str(v["fill_percent"]))
-    elif k == "fee-excess-trace":                # SPEC-167's cost in the models' units: the excess fills G, a later withdrawal queues
-        K_, kb_, af_, g = v["k"], v["kf_block"], v["af_block"], 0
-        eq(af_, 2 if v["rule"] == "0.4.2" else 0, "af of the rule")
-        for st in v["steps"]:
-            w = st["withdraw"]; cl = "counted" if g + w <= K_ else "queued"
-            if cl == "counted": g += w
-            x = st["income"]; b_ = min(x, kb_); e = min(x - b_, af_, K_ - g); g += e
-            eq([cl, b_, e, b_ + e, x - b_ - e, g], [st["withdrawal"], st["base"], st["excess"], st["paid"], st["to_reserve"], st["g_after"]], "fee excess trace " + v["rule"])
-    elif k == "fee-outflow-window":              # one window of honest blocks: the budget per block binds in every block above it (0.4: from a block on)
-        Kf = int(v["kf"]); kfb = Kf // 1152; eq(str(kfb), v["kf_block"], "kf")
-        F = v["transfers_per_block"] * int(v["fee_per_transfer"]); eq(str(F), v["fees_per_block"], "fees per block")
-        paid = over = Fw = 0; first = first4 = None
-        K = int(v["k"]); af = K * 500 // 1000 // 1152; eq(str(af), v["af_block"], "af"); g = paid1 = 0; first1 = None
-        for b_ in range(v["blocks"]):
-            x = F - F * 20 // 1000; p = min(x, kfb)
-            if p < x and first1 is None: first1 = b_                       # 0.4.1's rule, for comparison
-            paid1 += p
-            e = min(x - p, af, K - g); g += e; p += e                         # 0.4.2 (SPEC-167): the excess, counted to G
-            if p < x and first is None: first = b_
-            paid += p; over += x - p
-            p4 = min(x, max(0, Kf - Fw))                                 # 0.4's window counter, for comparison
-            if p4 < x and first4 is None: first4 = b_
-            Fw += p4
-        eq([str(paid), str(over), first, str(g), str(paid1), first1, str(Fw), first4], [v["paid_in_window"], v["to_reserve_over_budget"], v["first_block_over_budget"],
-           v["excess_in_window"], v["paid_in_window_0_4_1"], v["first_block_over_budget_0_4_1"], v["paid_in_window_0_4"], v["first_block_over_budget_0_4"]], "fee outflow window " + v["name"])
-    elif k == "fee-budget":                      # 13.3.5 since 0.4.1 (SPEC-156, SPEC-158): the block's budget and the load at which it binds
-        c = int(v["cap"]); K = c * 125 // 1000; Kf = K * 250 // 1000; kfb = Kf // 1152
-        eq([v["permille"], str(K), str(Kf), str(kfb), str(kfb * 1152), str(K + Kf)],
-           [250, v["k"], v["kf"], v["kf_block"], v["window_paid_at_most"], v["forger_rate_per_window"]], "fee budget")
-        most = lambda f: kfb // (f - f * 20 // 1000)                  # x = 0.98 n f exactly for these fees
-        eq([most(100_000), most(800_000)], [v["most_transfers_within_budget_at_base_fee"], v["most_transfers_within_budget_at_8_base_fee"]], "binding load")
-        af = K * 500 // 1000 // 1152                                   # 0.4.2 (SPEC-167): paid in full up to kf + af while G has room
-        most_v = lambda f: (kfb + af) // (f - f * 20 // 1000)
-        eq([v["excess_permille"], str(af), str(af * 1152), most_v(100_000), most_v(800_000)],
-           [500, v["af_block"], v["window_excess_at_most"], v["most_transfers_paid_in_full_at_base_fee"], v["most_transfers_paid_in_full_at_8_base_fee"]], "paid in full with the excess")
-    elif k == "fee-budget-trace":                # O-5: under 0.4's window budget block 0's miner takes the later blocks' fee income
-        Kf, kfb, wn = int(v["kf"]), int(v["kf_block"]), v["blocks"]; eq(Kf // wn, kfb, "kf")
-        hon, own = int(v["honest_income_per_block"]), int(v["own_income_block_0"]); Fw = short = p0 = rest = 0
-        for b_ in range(wn):
-            x = hon + (own if b_ == 0 else 0)
-            p = min(x, max(0, Kf - Fw)) if v["rule"] == "0.4" else min(x, kfb)
-            Fw += p; short += p < min(x, kfb)
-            if b_ == 0: p0 = p
-            else: rest += p
-        eq([str(p0), str(rest), short, short == 0], [v["paid_block_0"], v["paid_blocks_after_0"], v["blocks_short"], v["every_miner_paid_its_share"]], "O-5 " + v["name"] + " " + v["rule"])
-        eq(v["every_miner_paid_its_share"], v["rule"] == "0.4.1", "O-5: 0.4 fails, 0.4.1 holds")
-    elif k == "pause-canary-trace":              # P-2 (SPEC-157): since 0.4.1 a canary pause leaves cool_end unchanged
-        P, C = v["pause_blocks"], v["cooldown"]; end = cool = 0; refused_after_canary_only = False; miners_set = False
-        for st in v["steps"]:
-            h = st["h"]
-            if st["op"] == "claim-a":
-                end = max(end, h + P + 1); ok = True
-                if v["rule"] == "0.4": cool = end + C; miners_set = False
-            else:
-                ok = h < end or h >= cool
-                if ok: end = h + P; cool = end + C; miners_set = True
-                elif not miners_set: refused_after_canary_only = True
-            eq([ok, end, cool], [st["accepted"], st["end"], st["cool_end"]], "pause canary " + v["name"] + " " + v["rule"])
-        eq(refused_after_canary_only, v["rule"] == "0.4", "P-2: a cool-down only a canary set refuses the miners under 0.4 only")
-    elif k == "fee-outflow-trace":               # the models' trace (yugen-models fees), in units, under 0.3.4 and under the fix
-        Ku, Ksu, kf, wn, M_, tau, f_ = v["k"], v["ks"], v["kf"], v["window_blocks"], v["maturity"], v["tau"], v["freeze_at"]
-        kfb = v.get("kf_block")                                    # 0.4.1: the budget per block (SPEC-156)
-        if kfb is not None: eq(kfb, kf // wn, "kf of the trace")
-        pend = []; ext = rsv = Fw = G = I = 0; hb = None
-        for st in v["steps"]:
-            h = st["h"]
-            if h % wn == 0 and st is next(x for x in v["steps"] if x["h"] == h): G = I = Fw = 0
-            if kfb is not None and h != hb: Fw = 0; hb = h
-            x = 1 if kf is None else min(1, (kf if kfb is None else kfb) - Fw); rsv += 1 - x; Fw += x
-            if x: pend.append((h, x))
-            a_ = st["withdraw"]
-            if a_ == 0: c = "none"
-            elif G + a_ > Ku: c = "queued"
-            elif a_ <= tau and I + a_ <= Ksu: G += a_; I += a_; ext += a_; c = "immediate"
-            else: G += a_; pend.append((h, a_)); c = "maturing"
-            eq([x, 1 - x, c], [st["fee_to_forger"], st["fee_to_reserve"], st["class"]], "fee trace step")
-        ext += sum(q for c_, q in pend if c_ + M_ <= f_)
-        eq([ext, sum(q for c_, q in pend if c_ + M_ > f_), rsv, Ku + (kf or 0)], [v["extracted"], v["voided"], v["to_reserve"], v["window_cap"]], "fee trace " + v["name"])
-        eq(ext <= Ku + (kf or 0), v["within_window_cap"], "window cap " + v["name"]); eq(v["within_window_cap"], v["rule"] != "0.3.4", "O-4: 0.3.4 exceeds K, the fixes do not")
-    elif k in ("extraction-bound", "extraction-trace"):   # 13.3.5: per window (SPEC-101); since 0.3.4 over [a, E + 1) with the exempt withdrawal (SPEC-128)
-        a, E, ha = v["a"], v["e"], v["h_act"]; phi = int(v.get("phi", "0")); fired = v.get("funded_note_fired", True)
-        def KK(w):
-            K = cap(ha + w * 1152, ha, 2_100_000_000_000, 103_680, 64 * 2_100_000_000_000, None) * 125 // 1000; return K, K * 250 // 1000
-        W = lambda x: range((a - ha) // 1152, (x - 1 - ha) // 1152 + 1) if x > a else range(0)
-        Ell = E - 1152 if E >= 1152 else None                       # the last creation height whose maturity ends at or before E
-        eq(Ell, v["e_last_matured"], "last matured creation height")
-        Em = min(E + 1, Ell + 1) if Ell is not None else a
-        b4 = sum(KK(w)[1] for w in W(E + 1)) + sum(KK(w)[0] - KK(w)[1] for w in W(Em)) + phi * max(0, Em - a) + (100_000_000 if fired else 0)
-        eq(str(b4), v["bound_0_3_4"], "extraction bound as 0.3.4 wrote it")
-        KF = lambda w: KK(w)[0] * 250 // 1000                        # 0.4 (SPEC-148, O-4): Kf = floor(K * OUTFLOW_FEE_PERMILLE / 1000), provisional 250 since 0.4.1 (SPEC-158)
-        b = sum(KK(w)[1] for w in W(E + 1)) + sum(KK(w)[0] - KK(w)[1] + KF(w) for w in W(Em)) + (100_000_000 if fired else 0)
-        eq(str(b), v["bound"], "extraction bound")
-        if k == "extraction-bound": eq(str(sum(KF(w) for w in W(Em))), v["fee_term"], "fee term")
-        else: eq(int(v["extracted"]), b4, "a trace without fee income attains the withdrawal part")
-        Eb = E - 1153 if E >= 1153 else None                        # 0.3.3: maturity ending before E, windows of [a, E), no exemption
-        Em3 = min(E, Eb) if Eb is not None else a
-        b3 = sum(KK(w)[1] for w in W(E)) + sum(KK(w)[0] - KK(w)[1] for w in W(Em3)) + phi * max(0, Em3 - a)
-        eq(str(b3), v["bound_0_3_3"], "extraction bound as 0.3.3 wrote it")
-        if k == "extraction-bound":
-            eq(Em, v["e_m"], "E_m")
-            K0, Ks0 = KK((a - ha) // 1152)
-            eq(str(Ks0 * len(W(E + 1)) + (K0 - Ks0) * len(W(Em)) + phi * max(0, Em - a) + (100_000_000 if fired else 0)), v["single_window_k_bound"], "0.3 form")
-            eq(b >= int(v["single_window_k_bound"]), True, "per-window bound at least the 0.3 form")
-        else:                                                       # replay the trace: classes, maturity, what was taken
-            G = I = 0; win = None; got = 0; ready = {}
-            for st in v["steps"]:
-                h, amt = st["h"], int(st["amount"])
-                if (h - ha) // 1152 != win: win = (h - ha) // 1152; G = I = 0
-                K, Ks = KK(win)
-                if st["op"] == "withdraw":
-                    cls = "Queued" if G + amt > K else ("Immediate" if amt <= 10_000_000_000 and I + amt <= Ks else "Maturing")
-                    eq(cls, st["class"], "trace class"); G += amt
-                    if cls == "Immediate": I += amt; got += amt
-                    else: eq(h + 1152, st["spendable_from"], "spendable from"); ready[h + 1152] = amt
-                elif st["op"] == "spend-matured": eq(ready.pop(h), amt, "matured amount"); got += amt
-                else: eq((st["op"], amt, h), ("funded-note-spend", 100_000_000, E), "exempt withdrawal at the freeze"); got += amt
-            eq(str(got), v["extracted"], "extracted")
-            eq([got <= b, got <= b3], [v["within_bound"], v["within_bound_0_3_3"]], "within bound " + v["name"])
-            eq(got == b4, True, "trace attains the bound's withdrawal part " + v["name"])   # no fee income in the trace; 0.4 adds the Kf term on top
-    elif k == "settlement":                      # 13.3.9; the bounty since 0.3.1 (SPEC-105)
-        B, Z = int(v["balance"]), v["cutoff"]
-        cl = [(int(a), c, late) for a, c, late in v["claims"]]
-        paid, R = [0] * len(cl), B
-        for rnd in (False, True):
-            for b in sorted({min(c, Z) for _, c, l in cl if l == rnd}):
-                idx = [i for i, (_, c, l) in enumerate(cl) if l == rnd and min(c, Z) == b]
-                Vt = sum(cl[i][0] for i in idx)
-                if Vt <= R:
-                    for i in idx: paid[i] = cl[i][0]
-                    R -= Vt
-                else:
-                    for i in idx: paid[i] = cl[i][0] * R // Vt
-                    R = 0
-        over = max(0, sum(a for a, _, _ in cl) - B)
-        eq([str(x) for x in paid], v["paid"], "settlement " + v["name"]); eq([str(R), str(over)], [v["rest"], v["over_claim"]], "rest and over-claim " + v["name"])
-        left = max(0, min(sum(int(x) for x in v["bounty_claims"]), int(v["outside"]) + R) - v["lambda"] * over); bp = []
-        for c in v["bounty_claims"]: x = min(int(c), left); left -= x; bp.append(str(x))
-        eq(bp, v["bounty"], "bounty " + v["name"])
-
-eq(floor_stale > 0, True, "V-4: under the anchor-height floor alone a claim held from before an upgrade fires (the floor is not sufficient)")
-# section 13.3 since 0.3.4 (SPEC-127 to SPEC-131): the traces of findings K-2, O-3 and I-2,
-# the over-claim with the unspent funded note, the incentive region of I-3
-C0, VC, BAC, BMIN, LAM = 2_100_000_000_000, 100_000_000_000, 100_000_000, 2_100_000_000_000 // 20, 2
-A0 = (C0 // 20 - BAC) + (C0 // 10 - 4 * BAC)                       # root output rest + reserve free part at activation
-ent = lambda B, sp=100: max(BMIN, B * sp // 1000)
-def payoff(T, O, E, A, cap_first=True):                             # T + now + deferred (SPEC-129: cap, then net)
-    now = min(BAC, E)
-    d = max(0, min(E - now, A) - LAM * O) if cap_first else min(max(0, E - now - LAM * O), A)
-    return T + now + d
-def settle(B, Z, cl):
-    paid, R = [0] * len(cl), B
-    for b in sorted({min(c, Z) for _, c, _ in cl}):
-        idx = [i for i, (_, c, _) in enumerate(cl) if min(c, Z) == b]; Vt = sum(cl[i][0] for i in idx)
-        if Vt <= R:
-            for i in idx: paid[i] = cl[i][0]
-            R -= Vt
-        else:
-            for i in idx: paid[i] = cl[i][0] * R // Vt
-            R = 0
-    return paid, R
-def check_safety_034():
-    for v in load("safety.json"):
-        k = v["kind"]
-        if k == "funded-note-firing":                # K-2 (SPEC-127): B = CANARY_VALUE at activation
-            b0 = VC if v["rule"] == "0.3.4" else 0; eq(str(b0), v["balance_at_activation"], "balance at activation " + v["name"])
-            notes, bal = VC, b0
-            for st in v["steps"]:
-                if st["op"] == "deposit": notes += int(st["amount"]); bal += int(st["amount"])
-                elif st["op"] == "funded-note-spend":
-                    eq([st["exempt_withdrawal"], st["output_note"]], [str(BAC), str(VC - BAC)], "funded note spend (SPEC-107)")
-                    notes += VC - BAC - VC; bal -= BAC
-                eq([str(notes), str(bal)], [st["notes"], st["balance"]], "notes and balance " + v["name"])
-            eq(notes == bal, v["pool_holds_every_note"], "Theorem V' " + v["name"])
-            eq(v["freeze_height"] - 96, v["cutoff"], "cut-off")
-            cl = [(int(a), c, l) for a, c, l in v["claims"]]; paid, R = settle(bal, v["cutoff"], cl)
-            eq([[str(x) for x in paid], str(R)], [v["paid"], v["rest"]], "settlement " + v["name"])
-            eq(str(cl[0][0] - paid[0]), v["alice_loss"], "Alice's loss " + v["name"])
-            if v["rule"] == "0.3.4": eq(v["alice_loss"], "0", "firing the funded note alone costs the honest holder nothing")
-        elif k == "bounty-netting-trace":            # I-2 (SPEC-129)
-            B, T, A = int(v["pool"]), int(v["stolen"]), int(v["sources"])
-            E0, E = ent(B), ent(B - T); eq([str(E0), str(E)], [v["entitlement_at_once"], v["entitlement_after_theft"]], "entitlements")
-            P0 = payoff(0, 0, E0, A); eq(str(P0), v["fire_at_once"], "fire at once")
-            P, P3 = payoff(T, T, E, A), payoff(T, T, E, A, cap_first=False)
-            eq([str(P), str(P3)], [v["payoff"], v["payoff_0_3_3"]], "payoffs " + v["name"])
-            eq([P > P0, P3 > P0], [v["steal_then_fire_beats_firing_at_once"], v["steal_then_fire_beats_firing_at_once_0_3_3"]], "dominance " + v["name"])
-            eq(P > P0, False, "SPEC-129: firing at once is best " + v["name"])
-        elif k == "over-claim":                      # SPEC-131: O = max(0, V + CANARY_VALUE [nf* unspent] - B_f)
-            Vf, Bf = int(v["total_face"]), int(v["balance_at_freeze"])
-            eq([str(max(0, Vf + (VC if v["funded_note_unspent"] else 0) - Bf)), str(max(0, Vf - Bf))], [v["over_claim"], v["over_claim_without_the_note"]], "over-claim " + v["name"])
-        elif k == "canary-value-masking":            # SPEC-131 on the I-2 trace: the unspent note's value never hides theft
-            H, Bf, T, A = int(v["honest_value"]), int(v["balance_at_freeze"]), int(v["stolen"]), int(v["sources"])
-            eq(Bf, H + VC - T, "balance at freeze"); R = Bf - H; eq(str(R), v["remainder"], "remainder")
-            P0 = payoff(0, 0, ent(H + VC), A + VC); eq(str(P0), v["fire_at_once"], "fire at once")
-            O, Ow = max(0, H + VC - Bf), max(0, H - Bf)
-            eq([str(O), str(Ow)], [v["over_claim"], v["over_claim_without_the_note"]], "over-claims " + v["name"])
-            P, Pw = payoff(T, O, ent(Bf), A + R), payoff(T, Ow, ent(Bf), A + R)
-            eq([str(P), str(Pw)], [v["payoff"], v["payoff_without_the_note"]], "payoffs " + v["name"])
-            eq([P > P0, Pw > P0], [v["steal_then_fire_beats_firing_at_once"], v["steal_then_fire_beats_firing_at_once_without_the_note"]], "dominance " + v["name"])
-            eq(P > P0, False, "SPEC-131: firing at once is best " + v["name"])
-        elif k == "incentive-region":                # I-3 (SPEC-130): R1 to R3
-            c, B, N, L, A = (int(v[x]) for x in ("cap", "pool", "windows", "unclaimed", "sources"))
-            K = c * v["outflow_cap_permille"] // 1000; Ks = K * v["outflow_immediate_permille"] // 1000
-            Q = min(B, N * Ks + max(0, N - v["maturity_windows"]) * (K - Ks))
-            E = max(int(v["bounty_min"]), B * v["bounty_freeze_permille"] // 1000); n = min(int(v["at_claim"]), E)
-            D = min(E - n, A + L); binds = E - n >= A + L
-            r1, r2, r3 = Q <= D, L == 0 or binds, v["lambda"] >= 1 or (Q <= L and binds)
-            eq([str(Q), str(E), str(D), r1, r2, r3, r1 and r2 and r3], [v["q"], v["entitlement"], v["d"], v["r1"], v["r2"], v["r3"], v["firing_at_once_dominates"]], "region " + v["name"])
-check_safety_034()
+    elif k == "pool-cap" and v["case"] == "schedule":   # 13.3.6 since 0.6.0 (SPEC-227)
+        npc += 1
+        sched = [(h, int(c)) for h, c in v["schedule"]]
+        eq(well_formed(sched), v["well_formed"], "schedule well formed " + v["name"])
+        eq(v["error"] is None, v["well_formed"], "an error label exactly when malformed " + v["name"])
+        if v["well_formed"]:
+            eq([[h, str(cap_at(sched, h))] for h, _ in v["lookups"]], v["lookups"], "cap(h) " + v["name"])
+        else: eq("lookups" in v, False, "no lookup in a malformed schedule")
+    elif k == "pool-cap" and v["case"] == "block":      # 13.3.2, 13.3.6, 15.6 S3 since 0.6.0 (SPEC-227, SPEC-228)
+        npc += 1
+        sched = [(h, int(c)) for h, c in v["schedule"]]; eq(well_formed(sched), True, "block schedule " + v["name"])
+        c_ = cap_at(sched, v["h"]); eq(str(c_), v["cap"], "cap in force " + v["name"])
+        steps, res, B, D, fees, skipped = pool_block(c_, int(v["balance_before"]), v["transfers"])
+        eq([dict(debit=str(d), result=r, balance=str(b), running_debit=str(dd)) for d, r, b, dd in steps], v["steps"], "pool steps " + v["name"])
+        eq([res, str(B), str(D), str(fees), str(skipped)], [v["result"], v["balance_after"], v["running_debit"], v["fees"], v["skipped_fees"]], "pool block " + v["name"])
+        for t in v["transfers"]:                 # every vector's transfers are within 7.1's range, fees below 2^20
+            assert 0 <= int(t["vb_in"]) <= MAX_MONEY and 0 <= int(t["vb_out"]) <= MAX_MONEY and int(t["fee"]) < 2**20
+    else: eq(k, "a safety kind this checker knows", "safety kind")
+pc = {x["name"]: x for x in load("safety.json") if x["kind"] == "pool-cap"}
+eq(pc["activation-one-entry-1000000-yec"]["schedule"], [[0, "100000000000000"]], "the activation schedule: one entry, 1,000,000 YEC")
+eq([pc[n]["result"] for n in ("leaf-deposit-to-exactly-the-cap", "leaf-deposit-one-zatoshi-above-the-cap", "raise-leaf-deposit-one-block-before", "raise-leaf-deposit-at-the-raise-height",
+                               "cap-max-money-leaf-deposit-to-exactly-max-money", "cap-max-money-leaf-deposit-one-zatoshi-above", "whole-pool-withdrawn-by-one-leaf")],
+   ["valid", "bad-yugen-value-cap", "bad-yugen-value-cap", "valid", "valid", "bad-yugen-turnstile", "valid"], "the pool-cap cases of 13.3.6")
+eq([s_["result"] for s_ in pc["bundled-deposit-past-the-cap-is-skipped"]["steps"]] + [pc["bundled-deposit-past-the-cap-is-skipped"]["skipped_fees"]], ["applied", "skipped", "applied", "100000"], "S3 skips and its fee is not a block fee")
+eq(npc >= 40, True, "pool-cap vectors present")
 
 # section 11.4: hash-to-point and the Falcon constraints on the stored vectors
 def htp(nonce, m):

@@ -626,61 +626,6 @@ fn addresses_and_requests_round_trip_and_refuse_unknown_flags() {
     assert!(yugen_ref::request::PaymentRequest::parse(&t).is_none() || t == r.to_string());
 }
 
-/// §13.3.6 (S-7): the ratchet is monotone, exact at period boundaries, never above
-/// its ceiling, rises at most ceil(cap/P) + 1 per block, and stops at a freeze.
-#[test]
-fn ratchet_properties() {
-    use yugen_ref::safety::ratchet_cap;
-    for (c0, p, cmax, frozen) in [(100u64, 16u32, 1600u64, None), (7, 16, 10_000, None), (7, 16, 10_000, Some(37u32)),
-        (RATCHET_C0, RATCHET_P, RATCHET_CMAX, None)] {
-        let step = if p > 1000 { 997 } else { 1 };
-        let mut prev: Option<u64> = None;
-        let mut h = 0u32;
-        while h < 7 * p {
-            let c = ratchet_cap(h, 0, c0, p, cmax, frozen);
-            assert!(c <= cmax);
-            if h % p == 0 && frozen.map_or(true, |f| h <= f) && (c0 << (h / p)) <= cmax {
-                assert_eq!(c, c0 << (h / p), "boundary h={h}");
-            }
-            if let Some(q) = prev {
-                assert!(c >= q);
-                if step == 1 {
-                    assert!(c - q <= q.div_ceil(p as u64) + 1, "rise at h={h}");
-                    if let Some(f) = frozen { if h > f { assert_eq!(c, q) } }
-                }
-            }
-            prev = Some(c);
-            h += step;
-        }
-    }
-}
-
-proptest! {
-    #![proptest_config(cfg(256))]
-    /// §13.3.9 (E-6): a settlement never pays a claim above its face value, never
-    /// pays more than the balance, pays every claim in full when the balance
-    /// covers them all, and never pays a younger bucket before an older one is full.
-    #[test]
-    fn frozen_settlement(bal in 0u64..1000, cut in 0u32..10, raw in prop::collection::vec((0u64..300, 0u32..15, any::<bool>()), 0..8), bc in 0u64..100) {
-        use yugen_ref::safety::{settle_frozen, FrozenClaim};
-        let claims: Vec<FrozenClaim> = raw.iter().map(|&(v, c, l)| FrozenClaim { value: v, created: c, late: l }).collect();
-        use yugen_ref::{params::BOUNTY_NET_LAMBDA, safety::bounty_shares};
-        let (paid, rest, over) = settle_frozen(bal, cut, &claims);
-        let b: u64 = bounty_shares(&[bc], over, BOUNTY_NET_LAMBDA, rest as u128).iter().sum();
-        let total: u64 = claims.iter().map(|c| c.value).sum();
-        prop_assert!(paid.iter().sum::<u64>() + rest <= bal && b <= rest);
-        prop_assert_eq!(over, (total as u128).saturating_sub(bal as u128));
-        for (p, c) in paid.iter().zip(&claims) { prop_assert!(*p <= c.value); }
-        if total <= bal { prop_assert_eq!(paid.iter().sum::<u64>(), total); prop_assert_eq!(b, bc.min(bal - total)); }
-        for (i, a) in claims.iter().enumerate() {
-            for (j, z) in claims.iter().enumerate() {
-                let older = (a.late, a.created.min(cut)) < (z.late, z.created.min(cut));
-                if older && paid[j] > 0 { prop_assert_eq!(paid[i], a.value, "younger paid before older full"); }
-            }
-        }
-    }
-}
-
 /// SPEC-52: the money range at decoding is inclusive at both ends and signed.
 #[test]
 fn value_balance_money_range() {
