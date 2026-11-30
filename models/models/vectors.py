@@ -1,4 +1,13 @@
-"""Vectors: yugen-spec `vectors/safety.json`, the kinds the 0.3.4 release added or changed
+"""Vectors, since specification 0.6.0 (free movement): `vectors/safety.json` kind `pool-cap` (the
+pool cap schedule, the turnstile and the block's running debit, §13.3.2 and §13.3.6), recomputed
+here from the specification text, not from `yugen-ref`; `bundle_rules.json` kinds `weight` and
+`leaf-size` from §16.2; and the `anchor.json` kinds below. Specification 0.6.0 removed every other
+kind this module checked (the 0.3.4 to 0.4.3 kinds listed in the next paragraph), with the rules
+they fixed; the functions that recompute them are kept below as the record of those checks and are
+no longer reached. `tla/Vectors.tla` and `tla/VectorsData.tla` hold the same removed kinds and are
+not regenerated; no TLC encoding of `pool-cap` exists yet.
+
+To specification 0.5.5: yugen-spec `vectors/safety.json`, the kinds the 0.3.4 release added or changed
 (incentive-region, canary-value-masking, over-claim, bounty-netting-trace, funded-note-firing,
 extraction-trace, extraction-bound, settlement, bounty-shares) and those 0.4 added or changed
 (fee-outflow, fee-outflow-window, fee-outflow-trace; extraction-bound and extraction-trace with
@@ -32,7 +41,10 @@ BAC = 100_000_000             # BOUNTY_AT_CLAIM
 BMIN = C0 // 20               # BOUNTY_MIN
 SF = 100                      # BOUNTY_FREEZE_PERMILLE
 
-KINDS = ("incentive-region", "canary-value-masking", "over-claim", "bounty-netting-trace",
+KINDS = ("pool-cap",)         # since 0.6.0
+MAX_MONEY = 2_100_000_000_000_000
+# The kinds of 0.5.5, removed from safety.json at 0.6.0 (kept as the record of what `check` covered).
+KINDS_0_5_5 = ("incentive-region", "canary-value-masking", "over-claim", "bounty-netting-trace",
          "funded-note-firing", "extraction-trace", "extraction-bound", "settlement", "bounty-shares",
          "fee-outflow", "fee-outflow-window", "fee-outflow-trace",
          "fee-budget", "fee-budget-trace", "pause-canary-trace",
@@ -190,10 +202,89 @@ def n(x):
     return None if x is None else int(x)
 
 
+def pool_cap(v):
+    """§13.3.6 and §13.3.2 since 0.6.0, from the text. A schedule is well formed iff it is not
+    empty, its first height is 0, heights rise strictly, caps never fall and every cap is in
+    [0, MAX_MONEY]; cap(h) is the cap of the last entry at or below h. In a block: a transfer's
+    debit d = vb_out - vb_in + fee; a bundled deposit with B - d > cap(h) is skipped (S3, before
+    the turnstile); else B - d in [0, MAX_MONEY] and the running debit D + d in
+    [-MAX_MONEY, MAX_MONEY] or the block is invalid (bad-yugen-turnstile); a leaf deposit that
+    leaves B above cap(h) makes it invalid (bad-yugen-value-cap); a withdrawal is never refused
+    or skipped by the cap."""
+    sched = [(h, int(c)) for h, c in v["schedule"]]
+    wf = bool(sched) and sched[0][0] == 0 and all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(sched, sched[1:])) \
+        and all(0 <= c <= MAX_MONEY for _, c in sched)
+    cap = lambda h: [c for hh, c in sched if hh <= h][-1]
+    if v["case"] == "schedule":
+        got = {"well_formed": wf}
+        if wf:
+            got["lookups"] = [[h, str(cap(h))] for h, _ in v["lookups"]]
+        return got
+    c = cap(v["h"])
+    B0 = B = int(v["balance_before"])
+    D = fees = skipped = 0
+    steps, result = [], "valid"
+    for t in v["transfers"]:
+        vb = int(t["vb_out"]) - int(t["vb_in"])
+        fee = int(t["fee"])
+        d = vb + fee
+        after = B - d
+        if vb < 0 and not t["leaf"] and after > c:
+            skipped += fee
+            steps.append(dict(debit=str(d), result="skipped", balance=str(B), running_debit=str(D)))
+            continue
+        if not 0 <= after <= MAX_MONEY or not -MAX_MONEY <= D + d <= MAX_MONEY:
+            result = "bad-yugen-turnstile"
+        elif vb < 0 and t["leaf"] and after > c:
+            result = "bad-yugen-value-cap"
+        if result != "valid":
+            steps.append(dict(debit=str(d), result=result, balance=str(B), running_debit=str(D)))
+            B, D, fees, skipped = B0, 0, 0, 0
+            break
+        B, D, fees = after, D + d, fees + fee
+        steps.append(dict(debit=str(d), result="applied", balance=str(B), running_debit=str(D)))
+    return {"cap": str(c), "steps": steps, "result": result, "balance_after": str(B), "running_debit": str(D),
+            "fees": str(fees), "skipped_fees": str(skipped)}
+
+
+def pool_cap_invariants(vs):
+    """Over the `block` vectors: the balance falls by exactly the running debit; a valid block
+    never ends above a cap it started under; no withdrawal step is ever skipped or refused by
+    the cap; the turnstile's verdict and rule DR's coincide at every step (DR adds no refusal)."""
+    bad = []
+    for v in vs:
+        if v["case"] != "block":
+            continue
+        cap, B = int(v["cap"]), int(v["balance_before"])
+        D = 0
+        for t, st in zip(v["transfers"], v["steps"]):
+            d = int(st["debit"])
+            if int(t["vb_in"]) <= int(t["vb_out"]) and st["result"] in ("skipped", "bad-yugen-value-cap"):
+                bad.append((v["name"], "a withdrawal met the cap"))
+            if st["result"] == "skipped":
+                continue
+            turn, dr = 0 <= B - d <= MAX_MONEY, -MAX_MONEY <= D + d <= MAX_MONEY
+            if dr and not turn and st["result"] != "bad-yugen-turnstile":
+                bad.append((v["name"], "turnstile"))
+            if turn and not dr:
+                bad.append((v["name"], "rule DR refused what the turnstile accepts"))
+            if st["result"] == "applied":
+                B, D = B - d, D + d
+        if v["result"] == "valid":
+            if int(v["balance_before"]) - int(v["running_debit"]) != int(v["balance_after"]):
+                bad.append((v["name"], "B_0 - D"))
+            if int(v["balance_before"]) <= cap < int(v["balance_after"]):
+                bad.append((v["name"], "passed the cap"))
+    return bad
+
+
 def check(v):
     """Returns {field: (vector's value, ours)} for every field that differs."""
     k = v["kind"]
     got = {}
+    if k == "pool-cap":
+        got = pool_cap(v)
+        return {f: (v.get(f), x) for f, x in got.items() if v.get(f) != x}
     if k == "incentive-region":
         c, B = n(v["cap"]), n(v["pool"])
         K = c * v["outflow_cap_permille"] // 1000
@@ -891,27 +982,20 @@ def load_anchor(path=None):
 def functional_checks():
     ver, vs = load()
     bad = [(v["kind"], v.get("name", i), check(v)) for i, v in enumerate(vs) if check(v)]
-    mv = [(v["name"], model_verdict(v)) for v in vs if v["kind"] == "incentive-region"]
-    mbad = [x for x in mv if x[1][0] != x[1][1]]
+    inv = pool_cap_invariants(vs)
     wver, ws = load_weight()
     wbad = [(v["kind"], v["name"], check_weight(v)) for v in ws if check_weight(v)]
     aver, avs = load_anchor()
     abad = [(v["kind"], v.get("name", i), check_anchor(v)) for i, v in enumerate(avs) if check_anchor(v)]
+    nb = sum(1 for v in vs if v["case"] == "block")
     return [(f"vectors/anchor.json {aver}: {len(avs)} forgery-window, forgery-window-trace, wallet-dropped, wallet-remake and wallet-remake-transfers vectors (A-1 against the Withhold model, A-2, A-3, SPEC-165 and SPEC-173 against §8.4)",
              not abad, f"{len(avs) - len(abad)} agree; disagreements: {abad}"),
-            (f"vectors/safety.json {ver}: {len(vs)} vectors of the 0.3.4 to 0.4.3 kinds recomputed from the text",
-             not bad, f"{len(vs) - len(bad)} agree; disagreements: {bad}"),
+            (f"vectors/safety.json {ver}: {len(vs)} pool-cap vectors (SPEC-227, SPEC-228) recomputed from §13.3.2 and §13.3.6",
+             not bad and len(vs) >= 40, f"{len(vs) - len(bad)} agree; disagreements: {bad}"),
+            (f"vectors/safety.json {ver}: over the {nb} pool-cap blocks, B falls by the running debit, no valid block passes a cap it started under, no withdrawal meets the cap, and rule DR refuses nothing the turnstile accepts",
+             not inv, f"violations: {inv}"),
             (f"vectors/bundle_rules.json {wver}: {len(ws)} weight and leaf-size vectors recomputed from §16.2",
-             not wbad, f"{len(ws) - len(wbad)} agree; disagreements: {wbad}"),
-            ("vectors/safety.json canary-release-trace rule anchor-height-floor at 0.4.3: the floor alone (SPEC-174, V-4), the traces agree, and a claim held from before an upgrade fires under it",
-             all(release_trace(v) == {} for v in vs if v["kind"] == "canary-release-trace") and
-             sum(1 for v in vs if v["kind"] == "canary-release-trace" and v["rule"] == "anchor-height-floor"
-                 and any(st["op"] == "claim" and st["result"] in ("Pause", "Freeze")
-                         and any(u["op"] == "upgrade" for u in v["steps"][:j]) for j, st in enumerate(v["steps"]))) >= 3,
-             "floor alone: " + "; ".join(f"{v['name']} {release_trace(v, floor_alone=True)}" for v in vs
-                                       if v["kind"] == "canary-release-trace" and v["rule"] == "anchor-height-floor")),
-            (f"vectors/safety.json {ver}: incentive-region verdicts against the Horizon model",
-             not mbad, f"{len(mv) - len(mbad)} of {len(mv)} agree; disagreements: {mbad}")]
+             not wbad, f"{len(ws) - len(wbad)} agree; disagreements: {wbad}")]
 
 
 if __name__ == "__main__":

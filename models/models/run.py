@@ -13,7 +13,12 @@ import sys
 
 import mc
 
-MODULES = ["feeexcess", "turnstile", "safety", "exit", "canary", "bundle", "outflow", "canaries", "exithold", "weight", "incentive", "funded", "horizon", "tree", "separation", "ledger", "fees", "vectors", "anchor", "scheme", "pauseswitch", "feeoptions", "upgrade", "syncview"]
+# Since specification 0.6.0 (free movement) the default run holds the models whose subject is
+# unchanged. The others model rules that 0.6.0 withdrew or deferred, or the 0.5.5 pool with them
+# (the queue, frozen mode, canaries): they are the record of the findings in docs/findings.md, run
+# only when named, and none has been re-cut for the 0.6.0 rules (README.md, "Specification 0.6.0").
+MODULES = ["weight", "tree", "separation", "vectors", "anchor", "scheme", "syncview"]
+RECORD_0_5_5 = ["feeexcess", "turnstile", "safety", "exit", "canary", "bundle", "outflow", "canaries", "exithold", "incentive", "funded", "horizon", "ledger", "fees", "pauseswitch", "feeoptions", "upgrade"]
 
 
 def main(argv):
