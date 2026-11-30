@@ -36,6 +36,9 @@ bound of the turnstile dropped and the running debit not carried (SPEC-228), the
 0.5.5's reserve share (SPEC-230), a skipped fee not kept apart (SPEC-233), and the leaf shapes dropped
 (SPEC-219, SPEC-220). Retired at 0.6.0: SPEC-204b (zero outputs kept) and SPEC-205 (W5's term for
 zero values): with the run unscaled no listed script has the value 0, so both edits change nothing.
+Since 0.6.0's rule B1b (SPEC-234): its window one block short or long, the window's last block left
+out, each clause dropped, "an earlier transaction" read as "any other", the bundle flag ignored, and
+clause (a) read over earlier bundles only.
 """
 import os, shutil, subprocess, sys
 
@@ -204,6 +207,17 @@ REVERTS = [
     ("SPEC-233", "check_bundle.py", "            verd.append(skip); fees.append(None); skipped += fee; continue", "            verd.append(skip); fees.append(None); continue"),
     ("SPEC-219", "check_bundle.py", "        if vin_ == 0 and sum(outs) != vout_: return \"Malformed\"", "        pass"),
     ("SPEC-220", "check_bundle.py", "            if sum(c[0] for c in coins) != vin_ + sum(outs): return f\"DepositBalance({i})\"", "            pass"),
+    # SPEC-234 (rule B1b, a bundle mined once): the window one block short and one block long, the
+    # window's last block left out, each clause dropped, "earlier" read as "any other", the bundle
+    # flag ignored, and clause (a) read over earlier bundles only.
+    ("SPEC-234a", "check_bundle.py", "if h - W_ONCE <= e[\"height\"]", "if h - W_ONCE + 1 <= e[\"height\"]"),
+    ("SPEC-234b", "check_bundle.py", "if h - W_ONCE <= e[\"height\"]", "if h - W_ONCE - 1 <= e[\"height\"]"),
+    ("SPEC-234c", "check_bundle.py", "e[\"height\"] <= h - 1 for", "e[\"height\"] <= h - 2 for"),
+    ("SPEC-234d", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(tx[\"txid\"] in near)"),
+    ("SPEC-234e", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(tx[\"txid\"] in seen)"),
+    ("SPEC-234f", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(sum(x[\"txid\"] == tx[\"txid\"] for x in v[\"block\"]) > 1 or tx[\"txid\"] in near)"),
+    ("SPEC-234g", "check_bundle.py", "if tx[\"bundle\"] and (tx", "if (tx"),
+    ("SPEC-234h", "check_bundle.py", "            seen.append(tx[\"txid\"])", "            seen.append(tx[\"txid\"] if tx[\"bundle\"] else None)"),
 ]
 
 

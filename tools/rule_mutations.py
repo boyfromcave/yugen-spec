@@ -35,6 +35,9 @@ put back a per-withdrawal maximum and a maturity lock. Rule DR (the block's runn
 not in the list; M173 and M174 drop one bound of the turnstile each with DR left in place. Retired at
 0.6.0: M137 (zero-valued record outputs kept) and M139 (W5's term for zero-valued scripts): with the
 run unscaled no listed script has the value 0, so neither changes a result.
+M191 to M198 break 0.6.0's rule B1b (SPEC-234, a bundle mined once): the window one block short or
+long, the window's last block left out, each clause dropped, clause (a) over any other transaction or
+over earlier bundles only, and the rule applied to leaves too.
 """
 import os, shutil, signal, subprocess, sys
 
@@ -410,7 +413,30 @@ MUTATIONS = [
      "            Item::Bundle(b) => connect_bundle_at(&mut c.pool, &env, b, &mut debit),",
      "            Item::Bundle(b) => connect_bundle_at(&mut c.pool, &env, b, &mut 0),"),
     ("M190", "S3 after the signature check: a bad signature behind the cap fails the bundle", "src/bundle.rs",
-     "        if skip.is_none() && step == PoolStep::SkipCap {", "        if skip.is_none() && step == PoolStep::SkipCap && t.vin.iter().all(|x| x.sig_ok) {"),
+     "        if skip.is_none() && step == PoolStep::SkipCap {", "        if skip.is_none() && step == PoolStep::SkipCap && t.vin.iter().all(|x| x.sig_ok) {"),    ("M191", "SPEC-234: B1b's window one block short (94)", "src/block.rs",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW)..h).flat_map(|(_, ts)| ts.iter()).collect();",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW - 1)..h).flat_map(|(_, ts)| ts.iter()).collect();"),
+    ("M192", "SPEC-234: B1b's window one block long (96)", "src/block.rs",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW)..h).flat_map(|(_, ts)| ts.iter()).collect();",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW + 1)..h).flat_map(|(_, ts)| ts.iter()).collect();"),
+    ("M193", "SPEC-234: B1b's window leaves out the block before", "src/block.rs",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW)..h).flat_map(|(_, ts)| ts.iter()).collect();",
+     "    let recent: BTreeSet<&B32> = chain.range(h.saturating_sub(BUNDLE_ONCE_WINDOW)..h.saturating_sub(1)).flat_map(|(_, ts)| ts.iter()).collect();"),
+    ("M194", "SPEC-234: B1b clause (a) dropped (the same bundle twice in one block)", "src/block.rs",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
+     "        if *bundle && (recent.contains(t)) {"),
+    ("M195", "SPEC-234: B1b clause (b) dropped (a copy in an earlier block)", "src/block.rs",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t)) {"),
+    ("M196", "SPEC-234: B1b clause (a) reads any other transaction of the block, not an earlier one", "src/block.rs",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
+     "        if *bundle && (block.iter().enumerate().any(|(j, (u, _))| j != i && u == t) || recent.contains(t)) {"),
+    ("M197", "SPEC-234: B1b applied to every transaction, the bundle flag ignored", "src/block.rs",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
+     "        if (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {"),
+    ("M198", "SPEC-234: B1b clause (a) reads earlier bundles only", "src/block.rs",
+     "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
+     "        if *bundle && (block[..i].iter().any(|(u, b)| *b && u == t) || recent.contains(t)) {"),
 ]
 
 

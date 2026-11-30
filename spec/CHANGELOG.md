@@ -15,7 +15,8 @@ Decision numbers refer to `decisions.md`.
 
 **Free movement out of the pool, and a flat pool cap on a schedule (§13.3, §7.9, §15.6, §16.2,
 §18.1)** (the lead architect's ruling of 2026-11-30 and answers to the five questions of the
-free-movement decision record; SPEC-219 to SPEC-221, SPEC-226 to SPEC-233). No rule limits, delays
+free-movement decision record; SPEC-219 to SPEC-221, SPEC-226 to SPEC-233; and SPEC-234 from a
+node-line review). No rule limits, delays
 or locks value leaving the pool: a holder moves out of Yugen as freely as out of Sapling. Marks:
 
 *Withdrawn.*
@@ -75,6 +76,18 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
 - **NODE / CONSENSUS**: **the supply identity** (§13.3.2; SPEC-233): total supply = transparent +
   Sprout + Sapling + Orchard + `B` after every block; the fee of a skipped bundled transfer is not
   a block fee and is not subtracted from the pool.
+- **NODE / CONSENSUS**: **a bundle is mined once** (§15.6 rule B1b; SPEC-234; found by an
+  adversarial node-line review, 2026-11-30, confirmed on a regtest node). With
+  `W_once = ANCHOR_WINDOW − 1 = 95`, a block at height `h` is invalid if a bundle transaction's txid
+  `t` is that of (a) an earlier transaction of the same block or (b) a transaction in a block of the
+  same chain at a height in `[h − 95, h − 1]` (`bad-yugen-bundle-duplicate`; ycashd: DoS 100, a
+  verdict). Tested for each bundle in block order before B2 and B6, from txids only; the mempool and
+  the template apply it at the next height. Before it, a partly applied bundle could be mined again
+  inside its anchor window and apply a deposit it had skipped, with only one implementation's
+  spend-dependent BIP 30 rule standing in the way, and `[coinbase, T, T]` was refused by no stated
+  rule. 95 blocks are enough: every height at which one bundle is valid lies in `[E − 95, E]`, `E`
+  its expiry (B1a, B2), so the window rule is "mined at most once in a chain". A leaf needs no such
+  rule: its nullifiers make a second copy invalid (§7.9 rule 3).
 - **NODE / CONSENSUS**: **fees** (§13.3.3, §13.3.12; SPEC-230): the coinbase claims all applied
   Yugen fees as ordinary fees; no reserve share, no budget; the record run is unscaled
   (`v_s = P_s`); the constraint is `PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000`. CB-3 and CB-4 of
@@ -84,7 +97,7 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   exposure is bounded by the cap and by what holders deposited) and what they do not (a soundness
   break can drain the whole pool at once, in one block, with no delay, no alarm and no recall;
   there is no pause, freeze or settlement; the only response is a release).
-- §13.3.1 holds the schedule and the provers' pay only; §15.6: B0 asks nothing, B6 has no
+- §13.3.1 holds the schedule and the provers' pay only; §15.6: B0 asks nothing, B1b is new, B6 has no
   above-`K` clause, S2 has no lock clause, S3 reads the schedule, B9's record holds no `G`, `I` or
   queue.
 - Circuits are unaffected: no change to C0 to C11, P1 to P9, any hash input or encoding, or the
@@ -113,11 +126,12 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   `fee-budget-trace` 4, `fee-fill` 3, `fee-excess-trace` 2); `host-fees` `HF-8-budget-binds`
   replaced by `HF-8-run-unscaled`; **new kind `pool-cap`, 46 vectors** (16 schedules, 30 blocks;
   fields in §14).
-- `bundle_rules.json` (63 → 73, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
+- `bundle_rules.json` (63 → 92, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
   bundle-only halt, paused, frozen; restated: the two withdrawal cases; added: a deposit above the
   cap followed by one that fits, a bad signature behind the cap); new kind `leaf-connect`, 12
-  vectors (SPEC-219, SPEC-220); the five `block-sequence` vectors replaced by five for 0.6.0. The
-  environment, pool, verdict and result layouts change (§14).
+  vectors (SPEC-219, SPEC-220); the five `block-sequence` vectors replaced by five for 0.6.0; new
+  kind `bundle-once`, 19 vectors (rule B1b, SPEC-234: `h`, `window`, `block`, `chain`, `result`,
+  `index`; fields in §14). The environment, pool, verdict and result layouts change (§14).
 - `coinbase.json` (19, `"0.6.0"`) and `weight.json` (17 → 16, `"0.6.0"`): the run unscaled, no
   `kf_block`; `zero-scaled-scripts-excluded` removed.
 - The other 22 files are unchanged, `canary.json`, `exit.json`, `exit_rules.json` and
@@ -130,10 +144,12 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   settlement, and gains `CapSchedule` (well-formedness and lookup), `pool_step` and `pool_block`
   (the turnstile, rule DR, the leaf-deposit rule and S3); `bundle.rs` and `block.rs` hold no window,
   queue, pause, frozen or halt state, and evaluate S3 before the checks that need a deposit's coins,
-  as §15.6 orders them (0.5.5's reference checked the signatures first).
+  as §15.6 orders them (0.5.5's reference checked the signatures first); `block.rs` gains
+  `bundle_once` (rule B1b) and `params.rs` `BUNDLE_ONCE_WINDOW` (95).
 - `check_vectors.py`, `check_bundle.py` and `models/models/vectors.py` recompute the new vectors
   from the text, each independently; `tools/rule_mutations.py` and `tools/checker_reverts.py` are
-  recut (the entries of withdrawn rules removed, entries for the 0.6.0 rules added).
+  recut (the entries of withdrawn rules removed, entries for the 0.6.0 rules added; B1b: M191 to
+  M198 and SPEC-234a to h).
 - The formal models of the withdrawn rules are obsolete, and the models of the 0.5.5 pool have not
   been re-cut for 0.6.0 (`models/README.md`): the properties 0.6.0 keeps have not been model-checked
   against its rules.
