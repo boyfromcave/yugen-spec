@@ -39,7 +39,9 @@ M191 to M198 break 0.6.0's rule B1b (SPEC-234, a bundle mined once): the window 
 long, the window's last block left out, each clause dropped, clause (a) over any other transaction or
 over earlier bundles only, and the rule applied to leaves too. M199 to M201 break the Merkle-mutation
 guard before B1b (a 0.6.0 text correction, no new rule): the flag never set, set on an odd level's last
-pair, and B1b's verdict taken before the guard.
+pair, and B1b's verdict taken before the guard. M202 to M208 break S2 and B6's coin rule as SPEC-235
+states them: an unspendable output created, each half of the unspendable test, the coinbase and the
+same-block clauses, the coin rule dropped or tested before S3.
 """
 import os, shutil, signal, subprocess, sys
 
@@ -406,8 +408,8 @@ MUTATIONS = [
      "    record_run(owed, &owed.iter().map(|o| o.1).collect::<Vec<_>>())",
      "    record_run(owed, &owed.iter().map(|o| o.1 * 980 / 1000).collect::<Vec<_>>())"),
     ("M187", "SPEC-226: a withdrawal's outputs locked for 0.5.5's maturity", "src/bundle.rs",
-     "            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h });",
-     "            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h + if t.vb_out > 0 { 1152 } else { 0 } });"),
+     "            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h, height: Some(env.h), coinbase: false, deposit_ok });",
+     "            p.utxos.insert(o, Utxo { value: v, spendable_from: env.h + if t.vb_out > 0 { 1152 } else { 0 }, height: Some(env.h), coinbase: false, deposit_ok });"),
     ("M188", "SPEC-226: a per-withdrawal maximum put back (0.5.5's K at the vectors' cap)", "src/bundle.rs",
      "        let mut skip = None;\n",
      "        if t.vb_out > env.cap / 8 {\n            return Err(Invalid::Malformed);\n        }\n        let mut skip = None;\n"),
@@ -445,6 +447,20 @@ MUTATIONS = [
      "        if n % 2 == 0 && level[n - 2] == level[n - 1] {", "        if level[n - 2] == level[n - 1] {"),
     ("M201", "B1b's guard: B1b's hash-level verdict taken before the guard", "src/block.rs",
      "    if merkle_root_mutated(&txids).1 {", "    if merkle_root_mutated(&txids).1 && bundle_once(h, block, chain).is_ok() {"),
+    ("M202", "SPEC-235: an unspendable output is created", "src/bundle.rs",
+     "            if script.is_some_and(|x| script_unspendable(x)) {", "            if false && script.is_some_and(|x| script_unspendable(x)) {"),
+    ("M203", "SPEC-235: OP_RETURN not unspendable", "src/bundle.rs",
+     "    s.first() == Some(&0x6a) || s.len() > MAX_SCRIPT_SIZE", "    s.len() > MAX_SCRIPT_SIZE"),
+    ("M204", "SPEC-235: the size bound one byte short (10,000 bytes unspendable)", "src/bundle.rs",
+     "    s.first() == Some(&0x6a) || s.len() > MAX_SCRIPT_SIZE", "    s.first() == Some(&0x6a) || s.len() >= MAX_SCRIPT_SIZE"),
+    ("M205", "SPEC-235: S2 without the coinbase clause", "src/bundle.rs",
+     "any(|u| u.coinbase || u.height.is_some_and(|x| x >= env.h))", "any(|u| u.height.is_some_and(|x| x >= env.h))"),
+    ("M206", "SPEC-235: S2 without the same-block clause", "src/bundle.rs",
+     "any(|u| u.coinbase || u.height.is_some_and(|x| x >= env.h))", "any(|u| u.coinbase)"),
+    ("M207", "SPEC-235: B6 without the coin rule", "src/bundle.rs",
+     "            if !leaf && coins.iter().any(|c| !c.unwrap().deposit_ok) {", "            if false && coins.iter().any(|c| !c.unwrap().deposit_ok) {"),
+    ("M208", "SPEC-235: the coin rule tested before S3 (a P2SH deposit the cap skips fails the bundle)", "src/bundle.rs",
+     "        if skip.is_none() && step == PoolStep::SkipCap {", "        if skip.is_none() && !leaf && t.vb_in > 0 && coins.iter().any(|c| !c.unwrap().deposit_ok) {\n            return Err(Invalid::DepositCoin(i));\n        }\n        if skip.is_none() && step == PoolStep::SkipCap {"),
 ]
 
 

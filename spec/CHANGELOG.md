@@ -15,8 +15,8 @@ Decision numbers refer to `decisions.md`.
 
 **Free movement out of the pool, and a flat pool cap on a schedule (§13.3, §7.9, §15.6, §16.2,
 §18.1)** (the lead architect's ruling of 2026-11-30 and answers to the five questions of the
-free-movement decision record; SPEC-219 to SPEC-221, SPEC-226 to SPEC-233; and SPEC-234 from a
-node-line review). No rule limits, delays
+free-movement decision record; SPEC-219 to SPEC-221, SPEC-226 to SPEC-233; SPEC-234 from a
+node-line review and SPEC-235 from a cross-implementation review). No rule limits, delays
 or locks value leaving the pool: a holder moves out of Yugen as freely as out of Sapling. Marks:
 
 *Withdrawn.*
@@ -102,6 +102,18 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   (11 vectors) in `bundle_rules.json` (92 → 103); `block.rs` gains `merkle_root_mutated`,
   `merkle_mutated_every_pair` and `block_shape`; checker reverts SPEC-234i to k, mutations M199 to
   M201.
+- **NODE** (a statement of ycashd's behaviour, no ycashd consensus change): **S2 and B6's coin rule,
+  coin by coin** (§15.6 S2, B6 and the new table "A deposit's coins, one by one", §15.5; SPEC-235;
+  found by a cross-implementation review). An output whose script is provably unspendable (first
+  byte `OP_RETURN`, or longer than 10,000 bytes) is never a coin, a bundle's record outputs
+  included, so a deposit naming it is an S2 skip, not a B6 failure; an immature coinbase coin is a
+  skip, as a mature one; a spendable coin that is not P2PKH or `TX_PQPKH` (P2SH, a 10,000-byte
+  script) makes an applied deposit's bundle invalid (`bad-yugen-bundle-deposit-coin`), and a deposit
+  that S1, S2 or S3 skips never reaches that rule. 10 `connect` vectors (`bundle_rules.json`
+  103 → 113); `bundle.rs`: `Utxo` gains `height`, `coinbase`, `deposit_ok`, `TView` gains
+  `vout_scripts`, `script_unspendable` and `Invalid::DepositCoin`; before, the reference kept every
+  output, did not skip a coinbase coin or a coin of the same block in a bundle, and folded the coin
+  rule into `sig_ok`. Checker reverts SPEC-235a to h, mutations M202 to M208.
 - **NODE / CONSENSUS**: **fees** (§13.3.3, §13.3.12; SPEC-230): the coinbase claims all applied
   Yugen fees as ordinary fees; no reserve share, no budget; the record run is unscaled
   (`v_s = P_s`); the constraint is `PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000`. CB-3 and CB-4 of
@@ -140,7 +152,7 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   `fee-budget-trace` 4, `fee-fill` 3, `fee-excess-trace` 2); `host-fees` `HF-8-budget-binds`
   replaced by `HF-8-run-unscaled`; **new kind `pool-cap`, 46 vectors** (16 schedules, 30 blocks;
   fields in §14).
-- `bundle_rules.json` (63 → 92 → 103, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
+- `bundle_rules.json` (63 → 92 → 103 → 113, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
   bundle-only halt, paused, frozen; restated: the two withdrawal cases; added: a deposit above the
   cap followed by one that fits, a bad signature behind the cap); new kind `leaf-connect`, 12
   vectors (SPEC-219, SPEC-220); the five `block-sequence` vectors replaced by five for 0.6.0; new
@@ -165,7 +177,8 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
 - `check_vectors.py`, `check_bundle.py` and `models/models/vectors.py` recompute the new vectors
   from the text, each independently; `tools/rule_mutations.py` and `tools/checker_reverts.py` are
   recut (the entries of withdrawn rules removed, entries for the 0.6.0 rules added; B1b: M191 to
-  M198 and SPEC-234a to h; the guard before it: M199 to M201 and SPEC-234i to k).
+  M198 and SPEC-234a to h; the guard before it: M199 to M201 and SPEC-234i to k; S2 and the coin rule, SPEC-235: M202 to M208
+  and SPEC-235a to h).
 - The formal models of the withdrawn rules are obsolete, and the models of the 0.5.5 pool have not
   been re-cut for 0.6.0 (`models/README.md`): the properties 0.6.0 keeps have not been model-checked
   against its rules.
