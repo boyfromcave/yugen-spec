@@ -138,11 +138,13 @@ pub fn bundle_once(h: u32, block: &[(B32, bool)], chain: &BTreeMap<u32, Vec<B32>
 /// the two children's 64 bytes; a level with an odd number of nodes pairs its last node
 /// with itself), over the txids as their bytes are written (internal order, not the
 /// reversed display order), and the **Merkle-mutation flag** of ycashd's context-free
-/// block check (CVE-2012-2459): set when, at a level with an even number of nodes, the
-/// last two nodes are equal. Such a list has the same root as a shorter one (for example
-/// `[cb, X, T, T]` and `[cb, X, T]`), so ycashd refuses it as `bad-txns-duplicate` without
-/// marking the block hash failed, before any Yugen rule (§15.6, rule B1b). An empty list
-/// has the root zero and one txid is its own root.
+/// block check (CVE-2012-2459; ycashd `consensus/merkle.cpp` `ComputeMerkleRoot`, Bitcoin
+/// Core's test since 0.13): set when, at any level, the two nodes of any pair
+/// `(i, i + 1)`, `i` even, are equal (tested before an odd level's last node is paired with
+/// itself). This covers every list with the same root as a shorter one (for example
+/// `[cb, X, T, T]` and `[cb, X, T]`) and more (`[cb, X, T, T, Y, Z]`); ycashd refuses each as
+/// `bad-txns-duplicate` without marking the block hash failed, before any Yugen rule
+/// (§15.6, rule B1b). An empty list has the root zero and one txid is its own root.
 pub fn merkle_root_mutated(txids: &[B32]) -> (B32, bool) {
     if txids.is_empty() {
         return ([0u8; 32], false);
@@ -151,18 +153,16 @@ pub fn merkle_root_mutated(txids: &[B32]) -> (B32, bool) {
     let mut mutated = false;
     while level.len() > 1 {
         let n = level.len();
-        if n % 2 == 0 && level[n - 2] == level[n - 1] {
-            mutated = true;
-        }
+        mutated |= (0..n - 1).step_by(2).any(|i| level[i] == level[i + 1]);
         level = (0..n).step_by(2).map(|i| sha256d64(&level[i], &level[(i + 1).min(n - 1)])).collect();
     }
     (level[0], mutated)
 }
 
-/// Informative: the wider test of Bitcoin Core since 0.13 (`ComputeMerkleRoot`), which
-/// flags equal nodes in any pair `(i, i + 1)`, `i` even, at any level, not only the last
-/// pair of an even level. It flags every list that `merkle_root_mutated` flags and more;
-/// ycashd applies the narrower test.
+/// The every-pair test on its own (Bitcoin Core's `ComputeMerkleRoot` since 0.13). It is
+/// the test ycashd applies, so it equals `merkle_root_mutated`'s flag; kept for the
+/// vectors' `mutated_every_pair` field. (Corrected in 0.6.0 before tagging: an earlier
+/// text said ycashd flagged only the last two nodes of an even level.)
 pub fn merkle_mutated_every_pair(txids: &[B32]) -> bool {
     let mut level: Vec<B32> = txids.to_vec();
     let mut mutated = false;

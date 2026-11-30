@@ -101,7 +101,10 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   keeps it pending until its expiry or until an input is spent. New vector kind `block-shape`
   (11 vectors) in `bundle_rules.json` (92 → 103); `block.rs` gains `merkle_root_mutated`,
   `merkle_mutated_every_pair` and `block_shape`; checker reverts SPEC-234i to k, mutations M199 to
-  M201.
+  M201. Corrected before tagging: ycashd's guard tests every pair `(i, i + 1)`, `i` even, at every
+  level (`consensus/merkle.cpp`), not only the last two nodes of an even level; `merkle_root_mutated`
+  now computes that test, and the vector `inner-pair-repeated-not-flagged-by-ycashd-b1b-verdict`
+  became `inner-pair-repeated-mutated` (invalid, body-replaceable, `bad-txns-duplicate`).
 - **NODE** (a statement of ycashd's behaviour, no ycashd consensus change): **S2 and B6's coin rule,
   coin by coin** (§15.6 S2, B6 and the new table "A deposit's coins, one by one", §15.5; SPEC-235;
   found by a cross-implementation review). An output whose script is provably unspendable (first

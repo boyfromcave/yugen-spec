@@ -3636,15 +3636,18 @@ in one block was refused by no stated rule either.
   repeats its tail has the root, and so the block hash, of the shorter list (CVE-2012-2459):
   `[coinbase, X, T, T]` has the root of `[coinbase, X, T]`, which may be a valid block, and
   `[coinbase, T, T, T]` that of `[coinbase, T, T]`. ycashd's context-free block check, before any
-  Yugen rule, refuses a list in which, at some level of the tree with an even number of nodes, the
-  last two nodes are equal (`bad-txns-duplicate`, DoS 100), and that refusal is body-replaceable: the
-  block hash is not marked failed, because another body with the same hash may be valid. So
-  `[coinbase, X, T, T]` and `[coinbase, T, T, T]` never reach B1b in ycashd. `[coinbase, T, T]` is not
-  flagged (its level of three nodes repeats `T` only implicitly); it reaches B1b clause (a) and is a
-  verdict on the block hash, which is safe: the only lists with its root are `[coinbase, T, T]` and
-  `[coinbase, T, T, T]`, and both are invalid. Another implementation MUST apply this guard (or a
-  wider one that flags at least the same lists, such as Bitcoin Core's test of every pair since
-  0.13) before B1b, and MUST NOT make a list it flags a verdict on the block hash. One that applied
+  Yugen rule, refuses a list in which, at any level of the tree, the two nodes of any pair
+  `(i, i + 1)` with `i` even are equal, tested before an odd level's last node is paired with itself
+  (Bitcoin Core's test since 0.13, ycashd `consensus/merkle.cpp`; `bad-txns-duplicate`, DoS 100), and
+  that refusal is body-replaceable: the block hash is not marked failed, because another body with
+  the same hash may be valid. So `[coinbase, X, T, T]` and `[coinbase, T, T, T]` never reach B1b in
+  ycashd, nor does a list that repeats an inner pair, such as `[coinbase, X, T, T, Y, Z]`.
+  `[coinbase, T, T]` is not flagged (its pairs are `(coinbase, T)` and then `T` alone); it reaches B1b
+  clause (a) and is a verdict on the block hash, which is safe: the only lists with its root are
+  `[coinbase, T, T]` and `[coinbase, T, T, T]`, and both are invalid. Another implementation MUST
+  apply exactly this guard before B1b (a narrower one, such as a test of the last two nodes of an
+  even level only, would give B1b's hash-level verdict to a list ycashd refuses as
+  body-replaceable), and MUST NOT make a list it flags a verdict on the block hash. One that applied
   B1b clause (a) to `[coinbase, X, T, T]` first and marked the hash failed would then refuse the
   valid `[coinbase, X, T]`: an attacker who relays the mutated body first splits that node from the
   network.

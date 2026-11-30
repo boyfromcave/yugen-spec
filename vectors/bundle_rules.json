@@ -9898,14 +9898,14 @@
           "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
         }
       ],
-      "class": "invalid, hash-level",
+      "class": "invalid, body-replaceable",
       "h": 5000,
       "kind": "block-shape",
       "merkle_root": "aa0bbd7dacfcf4bea4d815d5441bc24a1d6a0894f04b9f32d3d780eb6be3c944",
-      "mutated": false,
+      "mutated": true,
       "mutated_every_pair": true,
-      "name": "inner-pair-repeated-not-flagged-by-ycashd-b1b-verdict",
-      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "name": "inner-pair-repeated-mutated",
+      "reason_ycashd": "bad-txns-duplicate",
       "same_root_as": null
     },
     {

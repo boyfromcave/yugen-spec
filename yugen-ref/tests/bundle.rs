@@ -998,7 +998,8 @@ fn s2_unspendable_coinbase_same_block_and_coin_kind() {
 
 /// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"; CVE-2012-2459):
 /// `[cb, X, T, T]` has the root of `[cb, X, T]` and `[cb, T, T, T]` that of `[cb, T, T]`;
-/// the guard flags both (body-replaceable) and not `[cb, T, T]` (B1b's verdict).
+/// the guard (every pair at every level, as ycashd) flags both and `[cb, X, T, T, Y, Z]`
+/// (body-replaceable), and not `[cb, T, T]` (B1b's verdict).
 #[test]
 fn merkle_guard_before_b1b() {
     use std::collections::BTreeMap;
@@ -1013,9 +1014,9 @@ fn merkle_guard_before_b1b() {
     assert_eq!(r(&[cb, tt, tt, tt]), (r(&[cb, tt, tt]).0, true));
     assert_eq!(r(&[cb, tt, tt]).1, false);
     assert_eq!(r(&[cb, tt, x, tt]).1, false);
-    // A repeated inner pair: only the every-pair test (Bitcoin Core since 0.13) flags it.
+    // A repeated inner pair: ycashd's guard tests every pair (consensus/merkle.cpp), so it is flagged.
     let (y, z) = (t(3), t(4));
-    assert!(!r(&[cb, x, tt, tt, y, z]).1 && merkle_mutated_every_pair(&[cb, x, tt, tt, y, z]));
+    assert!(r(&[cb, x, tt, tt, y, z]).1 && merkle_mutated_every_pair(&[cb, x, tt, tt, y, z]));
     let none = BTreeMap::new();
     let b = |l: &[(B32, bool)]| block_shape(5_000, l, &none);
     assert_eq!(b(&[(cb, false), (x, false), (tt, true)]), (ShapeClass::ValidShape, None));
@@ -1024,6 +1025,8 @@ fn merkle_guard_before_b1b() {
     assert_eq!(b(&[(cb, false), (tt, true), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
     assert_eq!(b(&[(cb, false), (tt, true), (x, false), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
     assert_eq!(b(&[(cb, false), (x, false), (y, false), (y, false)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true), (tt, true), (y, false), (z, false)]),
+               (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
 }
 
 /// B1b's window is "mined at most once in a chain": a bundle's bytes fix its

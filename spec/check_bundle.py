@@ -551,8 +551,7 @@ for v in load("bundle_rules.json"):
             lv, mut = list(ids), False
             while len(lv) > 1:
                 n = len(lv)
-                if every: mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))
-                elif n % 2 == 0 and lv[n - 2] == lv[n - 1]: mut = True   # ycashd: the last two nodes of an even level
+                mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))   # ycashd (consensus/merkle.cpp): every pair, every level
                 lv = [hashlib.sha256(hashlib.sha256(lv[i] + lv[min(i + 1, n - 1)]).digest()).digest() for i in range(0, n, 2)]
             return (lv[0] if lv else bytes(32)), mut
         ids = [hx(tx["txid"]) for tx in v["block"]]
@@ -566,7 +565,6 @@ for v in load("bundle_rules.json"):
                     else ("valid-shape", None))
         eq([root.hex(), mut, merkle(ids, True)[1], None if same is None else v["block"][:same], "ok" if bad is None else "bad-yugen-bundle-duplicate", bad, cls, why],
            [v["merkle_root"], v["mutated"], v["mutated_every_pair"], v["same_root_as"], v["b1b"], v["b1b_index"], v["class"], v["reason_ycashd"]], "block shape " + v["name"])
-        if mut: eq(merkle(ids, True)[1], True, "the every-pair test flags what ycashd flags " + v["name"])
         shapes.add(cls); nshape += 1
     elif v["kind"] == "weight":
         eq(weight(v["overhead"], v["txs"]), v["result"], "weight " + v["name"])

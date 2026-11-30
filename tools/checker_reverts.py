@@ -39,7 +39,7 @@ zero values): with the run unscaled no listed script has the value 0, so both ed
 Since 0.6.0's rule B1b (SPEC-234): its window one block short or long, the window's last block left
 out, each clause dropped, "an earlier transaction" read as "any other", the bundle flag ignored, and
 clause (a) read over earlier bundles only; and the Merkle-mutation guard before it (the guard dropped,
-widened to every pair, or B1b's verdict taken first). Since SPEC-235 (S2 and B6's coin rule as ycashd
+narrowed to the last pair of an even level, or B1b's verdict taken first). Since SPEC-235 (S2 and B6's coin rule as ycashd
 decides them): unspendable outputs created, each half of the unspendable test dropped or its bound
 off by one, the coinbase or the same-block clause dropped, the coin rule dropped or tested before S3.
 """
@@ -222,9 +222,9 @@ REVERTS = [
     ("SPEC-234g", "check_bundle.py", "if tx[\"bundle\"] and (tx", "if (tx"),
     ("SPEC-234h", "check_bundle.py", "            seen.append(tx[\"txid\"])", "            seen.append(tx[\"txid\"] if tx[\"bundle\"] else None)"),
     # The Merkle-mutation guard before B1b (0.6.0 text correction, no new rule): the guard dropped,
-    # read over every pair (Bitcoin Core's wider test) as ycashd's, and B1b's verdict taken first.
-    ("SPEC-234i", "check_bundle.py", "elif n % 2 == 0 and lv[n - 2] == lv[n - 1]: mut = True", "elif False: mut = True"),
-    ("SPEC-234j", "check_bundle.py", "                if every: mut |= any(", "                if True: mut |= any("),
+    # narrowed to the last pair of an even level (ycashd tests every pair), and B1b's verdict taken first.
+    ("SPEC-234i", "check_bundle.py", "mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))", "mut |= False"),
+    ("SPEC-234j", "check_bundle.py", "mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))", "mut |= n % 2 == 0 and lv[n - 2] == lv[n - 1]"),
     ("SPEC-234k", "check_bundle.py", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut else", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut and bad is None else"),
     # SPEC-235 (S2 and B6's coin rule as ycashd decides them): unspendable outputs created, the
     # OP_RETURN test or the size bound dropped or off by one, the coinbase or same-block clause

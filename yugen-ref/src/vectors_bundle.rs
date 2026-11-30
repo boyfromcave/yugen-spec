@@ -1003,7 +1003,7 @@ fn block_shape_vectors(out: &mut Vec<Value>) {
         ("eight-leaves-last-pair-of-level-1-repeated-mutated", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1), lf(5)]),
         ("seven-leaves-one-short-of-the-mutated-eight-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1)]),
         ("eight-leaves-last-pair-swapped-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), lf(5), bu(1)]),
-        ("inner-pair-repeated-not-flagged-by-ycashd-b1b-verdict", vec![cb, lf(2), bu(1), bu(1), lf(3), lf(4)]),
+        ("inner-pair-repeated-mutated", vec![cb, lf(2), bu(1), bu(1), lf(3), lf(4)]),
         ("leaf-repeated-at-the-end-mutated-b1b-silent", vec![cb, lf(2), lf(3), lf(3)]),
         ("whole-four-repeated-mutated-no-shorter-list-has-the-root", vec![cb, lf(2), bu(1), lf(3), cb, lf(2), bu(1), lf(3)]),
     ];
