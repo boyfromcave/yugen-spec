@@ -954,6 +954,36 @@ fn b1b_bundle_mined_once() {
     assert_eq!(bundle_once(0, &[(t(0), false), (t(1), true)], &chain), Ok(()));
 }
 
+/// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"; CVE-2012-2459):
+/// `[cb, X, T, T]` has the root of `[cb, X, T]` and `[cb, T, T, T]` that of `[cb, T, T]`;
+/// the guard flags both (body-replaceable) and not `[cb, T, T]` (B1b's verdict).
+#[test]
+fn merkle_guard_before_b1b() {
+    use std::collections::BTreeMap;
+    use yugen_ref::block::{block_shape, merkle_mutated_every_pair, merkle_root_mutated, sha256, ShapeClass};
+    assert_eq!(hex::encode(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(hex::encode(sha256(&[0u8; 64])), "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b");
+    let t = |n: u32| b32("merkle", n);
+    let (cb, x, tt) = (t(0), t(1), t(2));
+    let r = |l: &[B32]| merkle_root_mutated(l);
+    assert_eq!(r(&[cb]), (cb, false));
+    assert_eq!(r(&[cb, x, tt, tt]), (r(&[cb, x, tt]).0, true));
+    assert_eq!(r(&[cb, tt, tt, tt]), (r(&[cb, tt, tt]).0, true));
+    assert_eq!(r(&[cb, tt, tt]).1, false);
+    assert_eq!(r(&[cb, tt, x, tt]).1, false);
+    // A repeated inner pair: only the every-pair test (Bitcoin Core since 0.13) flags it.
+    let (y, z) = (t(3), t(4));
+    assert!(!r(&[cb, x, tt, tt, y, z]).1 && merkle_mutated_every_pair(&[cb, x, tt, tt, y, z]));
+    let none = BTreeMap::new();
+    let b = |l: &[(B32, bool)]| block_shape(5_000, l, &none);
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true)]), (ShapeClass::ValidShape, None));
+    assert_eq!(b(&[(cb, false), (x, false), (tt, true), (tt, true)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (tt, true), (tt, true)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
+    assert_eq!(b(&[(cb, false), (tt, true), (x, false), (tt, true)]), (ShapeClass::HashLevel, Some("bad-yugen-bundle-duplicate")));
+    assert_eq!(b(&[(cb, false), (x, false), (y, false), (y, false)]), (ShapeClass::BodyReplaceable, Some("bad-txns-duplicate")));
+}
+
 /// B1b's window is "mined at most once in a chain": a bundle's bytes fix its
 /// expiry `E = h_a + ANCHOR_WINDOW` (B1a), so every height at which its first
 /// anchor resolves to `h_a` (B2, §8.1) lies in `[E - 95, E]`, and two such heights

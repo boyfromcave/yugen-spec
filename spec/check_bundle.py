@@ -485,7 +485,8 @@ def block_connect(st, env, items):
         st = r["pool_after"]; D = r["D"]; fees += int(r["fees"]); skipped += int(r["skipped_fees"])
     return st, D, fees, skipped
 
-nc = nonce = 0
+nc = nonce = nshape = 0
+shapes = set()
 for v in load("bundle_rules.json"):
     if v["kind"] == "connect":
         got = connect(v["pool"], v["env"], v["bundle"])
@@ -525,6 +526,28 @@ for v in load("bundle_rules.json"):
             seen.append(tx["txid"])
         eq(["ok" if bad is None else "bad-yugen-bundle-duplicate", bad], [v["result"], v["index"]], "bundle once " + v["name"])
         nonce += 1
+    elif v["kind"] == "block-shape":             # 15.6 "Mined once": the Merkle-mutation guard before B1b (CVE-2012-2459)
+        def merkle(ids, every=False):            # SHA-256d of each pair, an odd level pairs its last node with itself
+            lv, mut = list(ids), False
+            while len(lv) > 1:
+                n = len(lv)
+                if every: mut |= any(lv[i] == lv[i + 1] for i in range(0, n - 1, 2))
+                elif n % 2 == 0 and lv[n - 2] == lv[n - 1]: mut = True   # ycashd: the last two nodes of an even level
+                lv = [hashlib.sha256(hashlib.sha256(lv[i] + lv[min(i + 1, n - 1)]).digest()).digest() for i in range(0, n, 2)]
+            return (lv[0] if lv else bytes(32)), mut
+        ids = [hx(tx["txid"]) for tx in v["block"]]
+        root, mut = merkle(ids)
+        same = next((k for k in range(1, len(ids)) if merkle(ids[:k])[0] == root), None)
+        prior, bad = set(), None                 # B1b clause (a); the vector has no chain
+        for i, tx in enumerate(v["block"]):
+            if tx["bundle"] and tx["txid"] in prior: bad = i; break
+            prior.add(tx["txid"])
+        cls, why = (("invalid, body-replaceable", "bad-txns-duplicate") if mut else ("invalid, hash-level", "bad-yugen-bundle-duplicate") if bad is not None
+                    else ("valid-shape", None))
+        eq([root.hex(), mut, merkle(ids, True)[1], None if same is None else v["block"][:same], "ok" if bad is None else "bad-yugen-bundle-duplicate", bad, cls, why],
+           [v["merkle_root"], v["mutated"], v["mutated_every_pair"], v["same_root_as"], v["b1b"], v["b1b_index"], v["class"], v["reason_ycashd"]], "block shape " + v["name"])
+        if mut: eq(merkle(ids, True)[1], True, "the every-pair test flags what ycashd flags " + v["name"])
+        shapes.add(cls); nshape += 1
     elif v["kind"] == "weight":
         eq(weight(v["overhead"], v["txs"]), v["result"], "weight " + v["name"])
     elif v["kind"] == "leaf-size":                                   # 16.2 since 0.3.4 (SPEC-132)
@@ -535,6 +558,7 @@ for v in load("bundle_rules.json"):
         eq(v["leaf_reserve_0_3_3"], 1_150_000, "0.3.3 constant")
         eq(weight(v["overhead"], v["txs"], R=reserve(*L034), pmax=L034[:2], RB=L034[2]), v["result_0_3_4"], "leaf size under 0.3.4 " + v["name"])
 eq(nonce > 0, True, "bundle_rules.json holds bundle-once vectors (B1b)")
+eq(shapes, {"valid-shape", "invalid, hash-level", "invalid, body-replaceable"}, "bundle_rules.json holds block-shape vectors of every class")
 
 # 13.3.12 and 16.2 W5 since 0.5.0 (SPEC-204, SPEC-205): the coinbase record run and W5's coinbase term
 def block_run(v):
@@ -786,4 +810,4 @@ for v in load("host_index.json"):
         x = int.from_bytes(H(0x65, hx(v["ek"]) + le(v["epoch"], 4))[:4], "big")
         eq([x >> 16, x >> 24], [v["mailbox_bucket"], v["pkg_bucket"]], "mailbox bucket and its 8-bit prefix")
     else: eq(k, "a host-index kind this checker knows", "host-index kind")
-print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nonce} bundle-once vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")
+print(f"ok: {checks} values recomputed ({ntr} transfer decodings, {nb} bundles, {nrej} decoding rejections, {ntl} tree-shape vectors, {nenv} envelope and deposit-script vectors, {nc} rule sequences, {nonce} bundle-once vectors, {nshape} block-shape vectors, {nh} host-index vectors, {ncb} coinbase and W5 vectors)")

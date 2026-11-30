@@ -1,5 +1,5 @@
 {
-  "construction": "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234)",
+  "construction": "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234); block shapes, the Merkle-mutation guard before B1b",
   "spec_section": "15.6, 16",
   "spec_version": "0.6.0",
   "vectors": [
@@ -7519,6 +7519,471 @@
       "name": "copy-in-block-and-across-blocks-at-one-index",
       "result": "bad-yugen-bundle-duplicate",
       "window": 95
+    },
+    {
+      "b1b": "ok",
+      "b1b_index": null,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "valid-shape",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "976b11a6583503e5247bc2055916faeed9737fcec4aedf762283d43289b4065f",
+      "mutated": false,
+      "mutated_every_pair": false,
+      "name": "control-cb-x-t",
+      "reason_ycashd": null,
+      "same_root_as": null
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 3,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, body-replaceable",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "976b11a6583503e5247bc2055916faeed9737fcec4aedf762283d43289b4065f",
+      "mutated": true,
+      "mutated_every_pair": true,
+      "name": "cb-x-t-t-mutated-same-root-as-cb-x-t",
+      "reason_ycashd": "bad-txns-duplicate",
+      "same_root_as": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ]
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 2,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, body-replaceable",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "e6f7fcb9d445662f0c76ebff7911e5d1091c8e9a1b539e60ce30dc3af00028fb",
+      "mutated": true,
+      "mutated_every_pair": true,
+      "name": "cb-t-t-t-mutated-same-root-as-cb-t-t",
+      "reason_ycashd": "bad-txns-duplicate",
+      "same_root_as": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ]
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 2,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, hash-level",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "e6f7fcb9d445662f0c76ebff7911e5d1091c8e9a1b539e60ce30dc3af00028fb",
+      "mutated": false,
+      "mutated_every_pair": false,
+      "name": "cb-t-t-not-mutated-b1b-verdict",
+      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "same_root_as": null
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 3,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, hash-level",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "499e152bf96ea302ffad688cfca422d494590a903f161b8de0bca3241cbb9620",
+      "mutated": false,
+      "mutated_every_pair": false,
+      "name": "cb-t-x-t-not-mutated-b1b-verdict",
+      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "same_root_as": null
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 6,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        }
+      ],
+      "class": "invalid, body-replaceable",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "6731ddddd3f718056c2540903ce59bbfc47c2c2e7cbae86b5ac01e439fbd80d4",
+      "mutated": true,
+      "mutated_every_pair": true,
+      "name": "eight-leaves-last-pair-of-level-1-repeated-mutated",
+      "reason_ycashd": "bad-txns-duplicate",
+      "same_root_as": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        }
+      ]
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 6,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, hash-level",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "9653b9301671f1ead439a7f8bcc70699659ef21e3b066a989622a6ed921c6341",
+      "mutated": false,
+      "mutated_every_pair": false,
+      "name": "seven-leaves-one-short-of-the-mutated-eight-not-mutated-b1b-verdict",
+      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "same_root_as": null
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 7,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        },
+        {
+          "bundle": false,
+          "txid": "06e94b2491a29d0ba5c7e7f4c16889f4fef4ff81b4ba22e6ce6f62b3e8c19c9a"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        }
+      ],
+      "class": "invalid, hash-level",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "49ebb3260a782025140c0fe950329e60fc417d760f3ff3728c9eebd2ace19ddb",
+      "mutated": false,
+      "mutated_every_pair": false,
+      "name": "eight-leaves-last-pair-swapped-not-mutated-b1b-verdict",
+      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "same_root_as": null
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 3,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "564ecd1787745372b472952c051f34358982843af5e151efe1f298142f829e80"
+        }
+      ],
+      "class": "invalid, hash-level",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "aa0bbd7dacfcf4bea4d815d5441bc24a1d6a0894f04b9f32d3d780eb6be3c944",
+      "mutated": false,
+      "mutated_every_pair": true,
+      "name": "inner-pair-repeated-not-flagged-by-ycashd-b1b-verdict",
+      "reason_ycashd": "bad-yugen-bundle-duplicate",
+      "same_root_as": null
+    },
+    {
+      "b1b": "ok",
+      "b1b_index": null,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        }
+      ],
+      "class": "invalid, body-replaceable",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "b2830cf8f285c62682885c71fa8c741af85b161275dbbe3368a270b0be4acf19",
+      "mutated": true,
+      "mutated_every_pair": true,
+      "name": "leaf-repeated-at-the-end-mutated-b1b-silent",
+      "reason_ycashd": "bad-txns-duplicate",
+      "same_root_as": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        }
+      ]
+    },
+    {
+      "b1b": "bad-yugen-bundle-duplicate",
+      "b1b_index": 6,
+      "block": [
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        },
+        {
+          "bundle": false,
+          "txid": "43a9480277a86251f1e9b2e39aa06f539c8fbba9b5f4369ea71bd4854d2e6f2f"
+        },
+        {
+          "bundle": false,
+          "txid": "8a383fb468c4a3412fc9f29287e2bb43ce59d4765cfebbd41cfedb663b87a6f0"
+        },
+        {
+          "bundle": true,
+          "txid": "f8ec58bfb225a9fb9dbaa9aeb4d580611b8a1ed419d880c9000b4d009c938dba"
+        },
+        {
+          "bundle": false,
+          "txid": "20b8a7e0f78a8516da86c034b8064dbbb7b44d8c24f40f21510f6a17dce3cf59"
+        }
+      ],
+      "class": "invalid, body-replaceable",
+      "h": 5000,
+      "kind": "block-shape",
+      "merkle_root": "5845dc7629eed653eb4c4913d14c0161482d2f4407dc1147836fd4e186b2f12a",
+      "mutated": true,
+      "mutated_every_pair": true,
+      "name": "whole-four-repeated-mutated-no-shorter-list-has-the-root",
+      "reason_ycashd": "bad-txns-duplicate",
+      "same_root_as": null
     }
   ]
 }

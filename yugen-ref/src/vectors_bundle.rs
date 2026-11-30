@@ -2,7 +2,7 @@
 //! and `bundle_rules.json` (§15.6, §16; since 0.3.1 the block sequences of
 //! §13.3.2, §13.3.5 and §13.3.8).
 
-use crate::block::{bundle_once, connect_block, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
+use crate::block::{block_shape, bundle_once, connect_block, merkle_mutated_every_pair, merkle_root_mutated, disconnect_block, BlockEnv, BlockUndo, Chain, Item};
 use crate::bundle::*;
 use crate::hash::{hx, B32};
 use crate::params::*;
@@ -850,7 +850,8 @@ pub fn v_bundle_rules() -> Value {
             "result_0_3_4": match check_block_weight_with(0, &txs, LeafLimits::v0_3_4()) { Ok(()) => "ok".to_string(), Err(e) => format!("{e:?}") }}));
     }
     bundle_once_vectors(&mut out);
-    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234)", "15.6, 16", out)
+    block_shape_vectors(&mut out);
+    file_at("0.6.0", "bundle and leaf node rules since 0.6.0 (free movement): skip rules, value balances, the turnstile and the pool cap, provers' pay, undo data, leaf shapes (SPEC-219, SPEC-220), block sequences; block weight; a bundle mined once (SPEC-234); block shapes, the Merkle-mutation guard before B1b", "15.6, 16", out)
 }
 
 /// Rule B1b (§15.6, since 0.6.0, SPEC-234): the block's transactions in order
@@ -890,6 +891,45 @@ fn bundle_once_vectors(out: &mut Vec<Value>) {
             "block": block.iter().map(|(x, b)| json!({"txid": hx(x), "bundle": b})).collect::<Vec<_>>(),
             "chain": map.iter().map(|(hh, xs)| json!({"height": hh, "txids": xs.iter().map(|x| hx(x)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "result": if r.is_ok() { "ok" } else { "bad-yugen-bundle-duplicate" }, "index": r.err()}));
+    }
+}
+
+/// The Merkle-mutation guard before rule B1b (§15.6, "Mined once"): transaction lists
+/// with a repeated txid, whether the guard flags them, the shortest proper prefix with
+/// the same Merkle root, and the class (`valid-shape`, `invalid, hash-level` or
+/// `invalid, body-replaceable`). No chain: clause (b) is not exercised here.
+fn block_shape_vectors(out: &mut Vec<Value>) {
+    let t = |n: u32| b32("block-shape-txid", n);
+    let h = 5_000u32;
+    let cb = (b32("block-shape-coinbase", h), false);
+    let (bu, lf) = (|n: u32| (t(n), true), |n: u32| (t(n), false));
+    // T = bu(1), the repeated bundle; X, Y, Z, W = lf(2), lf(3), lf(4), lf(5).
+    let cases: Vec<(&str, Vec<(B32, bool)>)> = vec![
+        ("control-cb-x-t", vec![cb, lf(2), bu(1)]),
+        ("cb-x-t-t-mutated-same-root-as-cb-x-t", vec![cb, lf(2), bu(1), bu(1)]),
+        ("cb-t-t-t-mutated-same-root-as-cb-t-t", vec![cb, bu(1), bu(1), bu(1)]),
+        ("cb-t-t-not-mutated-b1b-verdict", vec![cb, bu(1), bu(1)]),
+        ("cb-t-x-t-not-mutated-b1b-verdict", vec![cb, bu(1), lf(2), bu(1)]),
+        ("eight-leaves-last-pair-of-level-1-repeated-mutated", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1), lf(5)]),
+        ("seven-leaves-one-short-of-the-mutated-eight-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), bu(1)]),
+        ("eight-leaves-last-pair-swapped-not-mutated-b1b-verdict", vec![cb, lf(2), lf(3), lf(4), bu(1), lf(5), lf(5), bu(1)]),
+        ("inner-pair-repeated-not-flagged-by-ycashd-b1b-verdict", vec![cb, lf(2), bu(1), bu(1), lf(3), lf(4)]),
+        ("leaf-repeated-at-the-end-mutated-b1b-silent", vec![cb, lf(2), lf(3), lf(3)]),
+        ("whole-four-repeated-mutated-no-shorter-list-has-the-root", vec![cb, lf(2), bu(1), lf(3), cb, lf(2), bu(1), lf(3)]),
+    ];
+    let none = std::collections::BTreeMap::new();
+    let tx = |l: &[(B32, bool)]| l.iter().map(|(x, b)| json!({"txid": hx(x), "bundle": b})).collect::<Vec<_>>();
+    for (name, block) in cases {
+        let ids: Vec<B32> = block.iter().map(|(x, _)| *x).collect();
+        let (root, mutated) = merkle_root_mutated(&ids);
+        let same = (1..ids.len()).find(|&k| merkle_root_mutated(&ids[..k]).0 == root);
+        let (class, reason) = block_shape(h, &block, &none);
+        let b1b = bundle_once(h, &block, &none);
+        out.push(json!({"kind": "block-shape", "name": name, "h": h, "block": tx(&block),
+            "merkle_root": hx(&root), "mutated": mutated, "mutated_every_pair": merkle_mutated_every_pair(&ids),
+            "same_root_as": same.map(|k| tx(&block[..k])),
+            "b1b": if b1b.is_ok() { "ok" } else { "bad-yugen-bundle-duplicate" }, "b1b_index": b1b.err(),
+            "class": class.label(), "reason_ycashd": reason}));
     }
 }
 
