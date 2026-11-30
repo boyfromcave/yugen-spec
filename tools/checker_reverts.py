@@ -38,7 +38,8 @@ bound of the turnstile dropped and the running debit not carried (SPEC-228), the
 zero values): with the run unscaled no listed script has the value 0, so both edits change nothing.
 Since 0.6.0's rule B1b (SPEC-234): its window one block short or long, the window's last block left
 out, each clause dropped, "an earlier transaction" read as "any other", the bundle flag ignored, and
-clause (a) read over earlier bundles only.
+clause (a) read over earlier bundles only; and the Merkle-mutation guard before it (the guard dropped,
+widened to every pair, or B1b's verdict taken first).
 """
 import os, shutil, subprocess, sys
 
@@ -218,6 +219,11 @@ REVERTS = [
     ("SPEC-234f", "check_bundle.py", "(tx[\"txid\"] in seen or tx[\"txid\"] in near)", "(sum(x[\"txid\"] == tx[\"txid\"] for x in v[\"block\"]) > 1 or tx[\"txid\"] in near)"),
     ("SPEC-234g", "check_bundle.py", "if tx[\"bundle\"] and (tx", "if (tx"),
     ("SPEC-234h", "check_bundle.py", "            seen.append(tx[\"txid\"])", "            seen.append(tx[\"txid\"] if tx[\"bundle\"] else None)"),
+    # The Merkle-mutation guard before B1b (0.6.0 text correction, no new rule): the guard dropped,
+    # read over every pair (Bitcoin Core's wider test) as ycashd's, and B1b's verdict taken first.
+    ("SPEC-234i", "check_bundle.py", "elif n % 2 == 0 and lv[n - 2] == lv[n - 1]: mut = True", "elif False: mut = True"),
+    ("SPEC-234j", "check_bundle.py", "                if every: mut |= any(", "                if True: mut |= any("),
+    ("SPEC-234k", "check_bundle.py", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut else", "(\"invalid, body-replaceable\", \"bad-txns-duplicate\") if mut and bad is None else"),
 ]
 
 

@@ -78,11 +78,12 @@ states what the rules guarantee and what they do not: a break of the proofs or t
 can drain the whole pool at once, and the only response is a release.
 
 State of the checks at 0.6.0 (2026-11-30): the vectors were regenerated and compared, and the whole
-test suite run, on `aarch64-apple-darwin` only (26 files, 86 tests); the three-target run of the
+test suite run, on `aarch64-apple-darwin` only (26 files, 87 tests); the three-target run of the
 Platforms table has not been repeated. `check_vectors.py`, `check_statement.py`, `check_bundle.py`,
-the model vectors (`models/models/run.py vectors`) and `tools/checker_reverts.py` (141 reverts) pass;
+the model vectors (`models/models/run.py vectors`) and `tools/checker_reverts.py` (144 reverts) pass;
 `check_kem_aead.py` was not re-run (its subject is unchanged). Of `tools/rule_mutations.py`, the 8
-mutations of rule B1b (SPEC-234, M191 to M198) were run against the final reference and all caught;
+mutations of rule B1b (SPEC-234, M191 to M198) and the 3 of the Merkle-mutation guard before it (M199
+to M201, with the `block-shape` vectors) were run against the final reference and all caught;
 the 22 mutations of the other 0.6.0 rules were run before B1b was added; the other 123 were not
 re-run against the new reference. The formal models have not been re-cut or re-run for the 0.6.0
 rules (`models/README.md`).

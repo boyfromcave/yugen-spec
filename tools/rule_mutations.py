@@ -37,7 +37,9 @@ not in the list; M173 and M174 drop one bound of the turnstile each with DR left
 run unscaled no listed script has the value 0, so neither changes a result.
 M191 to M198 break 0.6.0's rule B1b (SPEC-234, a bundle mined once): the window one block short or
 long, the window's last block left out, each clause dropped, clause (a) over any other transaction or
-over earlier bundles only, and the rule applied to leaves too.
+over earlier bundles only, and the rule applied to leaves too. M199 to M201 break the Merkle-mutation
+guard before B1b (a 0.6.0 text correction, no new rule): the flag never set, set on an odd level's last
+pair, and B1b's verdict taken before the guard.
 """
 import os, shutil, signal, subprocess, sys
 
@@ -437,6 +439,12 @@ MUTATIONS = [
     ("M198", "SPEC-234: B1b clause (a) reads earlier bundles only", "src/block.rs",
      "        if *bundle && (block[..i].iter().any(|(u, _)| u == t) || recent.contains(t)) {",
      "        if *bundle && (block[..i].iter().any(|(u, b)| *b && u == t) || recent.contains(t)) {"),
+    ("M199", "B1b's guard: the Merkle-mutation flag never set", "src/block.rs",
+     "        if n % 2 == 0 && level[n - 2] == level[n - 1] {", "        if false && level[n - 2] == level[n - 1] {"),
+    ("M200", "B1b's guard: the flag read on the last pair of an odd level too", "src/block.rs",
+     "        if n % 2 == 0 && level[n - 2] == level[n - 1] {", "        if level[n - 2] == level[n - 1] {"),
+    ("M201", "B1b's guard: B1b's hash-level verdict taken before the guard", "src/block.rs",
+     "    if merkle_root_mutated(&txids).1 {", "    if merkle_root_mutated(&txids).1 && bundle_once(h, block, chain).is_ok() {"),
 ]
 
 

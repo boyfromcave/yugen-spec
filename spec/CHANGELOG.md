@@ -88,6 +88,20 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   rule. 95 blocks are enough: every height at which one bundle is valid lies in `[E − 95, E]`, `E`
   its expiry (B1a, B2), so the window rule is "mined at most once in a chain". A leaf needs no such
   rule: its nullifiers make a second copy invalid (§7.9 rule 3).
+- **TEXT** (no new rule; B1b and its 19 `bundle-once` vectors unchanged): **B1b after the
+  Merkle-mutation guard, and what B1b gives a wallet** (§15.6 B1b and "Mined once", SPEC-234). B1b's
+  verdict is on the block hash only for a transaction list the base chain's Merkle-mutation guard
+  passes: a list that repeats its tail has the root of a shorter one (`[cb, X, T, T]` that of the
+  possibly valid `[cb, X, T]`, `[cb, T, T, T]` that of `[cb, T, T]`; CVE-2012-2459), ycashd refuses
+  it first as `bad-txns-duplicate`, body-replaceable, and another implementation MUST NOT make it a
+  verdict on the hash; `[cb, T, T]` is not flagged and is B1b's verdict, safely. Only "invalid" is
+  consensus across B1b, BIP 30 and the guard. B1b closes the same-txid route only: a skipped
+  bundled deposit can still be applied in a new bundle up to its expiry by its host or anyone who
+  holds the signed record (through a merge by a holder of the proofs alone: unverified), so a wallet
+  keeps it pending until its expiry or until an input is spent. New vector kind `block-shape`
+  (11 vectors) in `bundle_rules.json` (92 → 103); `block.rs` gains `merkle_root_mutated`,
+  `merkle_mutated_every_pair` and `block_shape`; checker reverts SPEC-234i to k, mutations M199 to
+  M201.
 - **NODE / CONSENSUS**: **fees** (§13.3.3, §13.3.12; SPEC-230): the coinbase claims all applied
   Yugen fees as ordinary fees; no reserve share, no budget; the record run is unscaled
   (`v_s = P_s`); the constraint is `PROVER_PERMILLE + MINER_MIN_PERMILLE ≤ 1000`. CB-3 and CB-4 of
@@ -126,12 +140,14 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
   `fee-budget-trace` 4, `fee-fill` 3, `fee-excess-trace` 2); `host-fees` `HF-8-budget-binds`
   replaced by `HF-8-run-unscaled`; **new kind `pool-cap`, 46 vectors** (16 schedules, 30 blocks;
   fields in §14).
-- `bundle_rules.json` (63 → 92, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
+- `bundle_rules.json` (63 → 92 → 103, `"0.6.0"`): `connect` 24 → 22 (removed: the queue-locked input, the
   bundle-only halt, paused, frozen; restated: the two withdrawal cases; added: a deposit above the
   cap followed by one that fits, a bad signature behind the cap); new kind `leaf-connect`, 12
   vectors (SPEC-219, SPEC-220); the five `block-sequence` vectors replaced by five for 0.6.0; new
   kind `bundle-once`, 19 vectors (rule B1b, SPEC-234: `h`, `window`, `block`, `chain`, `result`,
-  `index`; fields in §14). The environment, pool, verdict and result layouts change (§14).
+  `index`; fields in §14); new kind `block-shape`, 11 vectors (the Merkle-mutation guard before
+  B1b, a text correction: `h`, `block`, `merkle_root`, `mutated`, `mutated_every_pair`,
+  `same_root_as`, `b1b`, `b1b_index`, `class`, `reason_ycashd`; fields in §14). The environment, pool, verdict and result layouts change (§14).
 - `coinbase.json` (19, `"0.6.0"`) and `weight.json` (17 → 16, `"0.6.0"`): the run unscaled, no
   `kf_block`; `zero-scaled-scripts-excluded` removed.
 - The other 22 files are unchanged, `canary.json`, `exit.json`, `exit_rules.json` and
@@ -149,7 +165,7 @@ or locks value leaving the pool: a holder moves out of Yugen as freely as out of
 - `check_vectors.py`, `check_bundle.py` and `models/models/vectors.py` recompute the new vectors
   from the text, each independently; `tools/rule_mutations.py` and `tools/checker_reverts.py` are
   recut (the entries of withdrawn rules removed, entries for the 0.6.0 rules added; B1b: M191 to
-  M198 and SPEC-234a to h).
+  M198 and SPEC-234a to h; the guard before it: M199 to M201 and SPEC-234i to k).
 - The formal models of the withdrawn rules are obsolete, and the models of the 0.5.5 pool have not
   been re-cut for 0.6.0 (`models/README.md`): the properties 0.6.0 keeps have not been model-checked
   against its rules.
